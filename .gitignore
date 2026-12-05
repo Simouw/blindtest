@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 */node_modules/
 
@@ -15,9 +15,9 @@ yarn-error.log*
 
 # Environment
 .env
-.env.local
-.env.*.local
+.env.*
 *.env
+!.env.example
 
 # Local agent & design notes
 .opencode/
@@ -32,5 +32,10 @@ extraction/
 *.njsproj
 *.sln
 *.sw?
+
+# OS files
 .DS_Store
 Thumbs.db
+
+# Deployment tooling
+.vercel/

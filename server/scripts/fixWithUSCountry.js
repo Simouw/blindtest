@@ -1,3 +1,14 @@
+/**
+ * Maintenance script (not part of the test suite).
+ *
+ * Same job as fixAndVerifyAllTracks.js but queries the US iTunes storefront
+ * with stricter matching. REWRITES server/src/data/playlists.js in place.
+ *
+ * Requires network access and will overwrite the catalog file: run it on a
+ * clean branch and review the diff before committing.
+ *
+ * Usage: node server/scripts/fixWithUSCountry.js
+ */
 import fs from 'fs';
 import path from 'path';
 import https from 'https';

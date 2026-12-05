@@ -1,4 +1,12 @@
-﻿import { PLAYLISTS } from '../src/data/playlists.js';
+/**
+ * Maintenance script (not part of the test suite).
+ *
+ * Probes every track previewUrl in the playlists and reports the ones that
+ * no longer answer. Read-only: it never modifies the catalog.
+ *
+ * Usage: node server/scripts/checkTrackUrls.js
+ */
+import { PLAYLISTS } from '../src/data/playlists.js';
 import https from 'https';
 import http from 'http';
 

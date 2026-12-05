@@ -1,14 +1,14 @@
 /**
- * Module de Fuzzy Matching (Levenshtein) et normalisation pour le Blindtest
+ * Fuzzy matching and string normalization for Blindtest answers.
  */
 
 /**
- * Normalise une chaîne :
- * - Minuscule
- * - Suppression des accents (diacritiques)
- * - Suppression des caractères spéciaux / ponctuation
- * - Suppression des espaces superflus
- * - Nettoyage des suffixes fréquents (feat, ft, remaster, etc.)
+ * Normalizes a string:
+ * - Lowercases
+ * - Strips accents (diacritics)
+ * - Removes special characters and punctuation
+ * - Collapses repeated whitespace
+ * - Drops common suffixes (feat, ft, remaster, etc.)
  */
 export function normalizeString(str) {
   if (!str || typeof str !== 'string') return '';
@@ -16,26 +16,26 @@ export function normalizeString(str) {
   let normalized = str
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, ''); // Enlève les accents
+    .replace(/[\u0300-\u036f]/g, ''); // Strip accents
 
-  // Supprime le contenu entre parenthèses ou crochets comme (feat. xxx) ou [Remix]
+  // Remove the content of parentheses or brackets such as (feat. xxx) or [Remix]
   normalized = normalized.replace(/\([^\)]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ');
 
-  // Supprime "feat.", "ft.", "featuring" et ce qui suit si présent
+  // Drop "feat.", "ft.", "featuring" and everything that follows
   normalized = normalized.replace(/\b(feat\.?|ft\.?|featuring)\b.*$/i, ' ');
 
-  // Supprime les caractères non alphanumériques (garde lettres et chiffres)
+  // Remove non-alphanumeric characters (keep letters and digits)
   normalized = normalized.replace(/[^a-z0-9\s]/g, ' ');
 
-  // Supprime les articles initiaux courants pour faciliter la détection
+  // Drop common leading articles to make matching more forgiving
   normalized = normalized.replace(/^(the|a|an|le|la|les|l)\s+/i, '');
 
-  // Réduit les espaces multiples
+  // Collapse repeated whitespace
   return normalized.trim().replace(/\s+/g, ' ');
 }
 
 /**
- * Calcule la distance de Levenshtein entre deux chaînes
+ * Computes the Levenshtein distance between two strings
  */
 export function levenshteinDistance(a, b) {
   const m = a.length;
@@ -53,7 +53,7 @@ export function levenshteinDistance(a, b) {
     for (let j = 1; j <= n; j++) {
       const cost = a[i - 1] === b[j - 1] ? 0 : 1;
       matrix[i][j] = Math.min(
-        matrix[i - 1][j] + 1,      // Suppression
+        matrix[i - 1][j] + 1,      // Deletion
         matrix[i][j - 1] + 1,      // Insertion
         matrix[i - 1][j - 1] + cost // Substitution
       );
@@ -64,7 +64,7 @@ export function levenshteinDistance(a, b) {
 }
 
 /**
- * Calcule un ratio de similarité entre 0 et 1
+ * Returns a similarity ratio between 0 and 1
  */
 export function similarityRatio(s1, s2) {
   if (s1 === s2) return 1.0;
@@ -75,12 +75,12 @@ export function similarityRatio(s1, s2) {
 }
 
 /**
- * Vérifie si la tentative correspond à la cible ou à un des alias
- * avec tolérance aux fautes d'orthographe (Levenshtein)
- * 
- * @param {string} guess - Ce qu'a tapé l'utilisateur
- * @param {string} target - Le nom ou titre officiel
- * @param {string[]} aliases - Liste d'alias acceptés
+ * Checks whether a guess matches the target or one of its aliases,
+ * tolerating spelling mistakes (Levenshtein distance).
+ *
+ * @param {string} guess - What the player typed
+ * @param {string} target - The official name or title
+ * @param {string[]} aliases - Accepted aliases
  * @returns {{ match: boolean, similarity: number, target: string }}
  */
 export function checkMatch(guess, target, aliases = []) {
@@ -98,7 +98,7 @@ export function checkMatch(guess, target, aliases = []) {
     const normTarget = normalizeString(t);
     if (!normTarget) continue;
 
-    // Correspondance exacte après normalisation
+    // Exact match after normalization
     if (normGuess === normTarget) {
       return { match: true, similarity: 1.0, target: t };
     }
@@ -109,10 +109,10 @@ export function checkMatch(guess, target, aliases = []) {
 
     if (sim > bestSim) bestSim = sim;
 
-    // Critères d'acceptation adaptatifs selon la longueur :
-    // - Longueur 2 à 4 : exact ou distance <= 1 si longueur 4
-    // - Longueur 5 à 8 : tolérance 1 faute (ex: "brithney" vs "britney", dist 1)
-    // - Longueur > 8 : tolérance 2 fautes ou similarité >= 0.82
+    // Adaptive acceptance thresholds based on target length:
+    // - Length 2 to 4: exact match, or distance <= 1 once the target is 4+ characters
+    // - Length 5 to 8: 1 mistake tolerated, or similarity >= 0.85
+    // - Length > 8: 2 mistakes tolerated, or similarity >= 0.80
     if (normTarget.length <= 4) {
       if (dist === 0 || (dist === 1 && normTarget.length >= 4)) {
         isMatch = true;
@@ -130,7 +130,8 @@ export function checkMatch(guess, target, aliases = []) {
       }
     }
 
-    // Gestion du cas où le joueur tape le mot principal (ex: "toxic" dans un titre plus long)
+    // Handles the case where the player types the main word
+    // (e.g. "toxic" inside a longer title)
     if (normTarget.split(' ').includes(normGuess) && normGuess.length >= 4) {
       isMatch = true;
       break;
@@ -145,8 +146,8 @@ export function checkMatch(guess, target, aliases = []) {
 }
 
 /**
- * Évalue la soumission d'un joueur par rapport au morceau actuel
- * Détecte si le joueur a trouvé l'artiste, le titre, ou les deux.
+ * Evaluates a player's submission against the current track.
+ * Detects whether the player found the artist, the title, or both.
  */
 export function evaluateSubmission(guess, track, alreadyFound = { artist: false, title: false }) {
   const result = {
@@ -159,7 +160,7 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
 
   if (!guess || typeof guess !== 'string') return result;
 
-  // Si l'artiste n'est pas encore trouvé par ce joueur, tester
+  // Only test the artist if this player has not found it yet
   if (!alreadyFound.artist) {
     const artistMatch = checkMatch(guess, track.artist, track.aliasesArtist || []);
     if (artistMatch.match) {
@@ -168,7 +169,7 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
     }
   }
 
-  // Si le titre n'est pas encore trouvé par ce joueur, tester
+  // Only test the title if this player has not found it yet
   if (!alreadyFound.title) {
     const titleMatch = checkMatch(guess, track.title, track.aliasesTitle || []);
     if (titleMatch.match) {
@@ -177,11 +178,11 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
     }
   }
 
-  // Si le joueur a tapé "Artiste - Titre" ou "Titre - Artiste" d'un seul coup
+  // Handles "Artist - Title" or "Title - Artist" entered in one submission
   if (!result.matched && (!alreadyFound.artist || !alreadyFound.title)) {
-    // Sépare uniquement sur un tiret entouré d'espaces ou une virgule (pour ne pas couper "Jay-Z")
-    const parts = guess.includes(' - ') 
-      ? guess.split(/\s+[-–—]\s+/) 
+    // Split on a spaced dash or a comma only (so "Jay-Z" is not cut in two)
+    const parts = guess.includes(' - ')
+      ? guess.split(/\s+[-–—]\s+/)
       : (guess.includes(',') ? guess.split(/\s*,\s*/) : guess.split(/\s+[-–—/:]+\s+/));
 
     if (parts.length >= 2) {
@@ -202,7 +203,7 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
     }
   }
 
-  // Vérifie si le joueur a maintenant les deux
+  // Check whether the player now has both parts
   const willHaveArtist = alreadyFound.artist || result.foundArtist;
   const willHaveTitle = alreadyFound.title || result.foundTitle;
   result.foundBoth = willHaveArtist && willHaveTitle;

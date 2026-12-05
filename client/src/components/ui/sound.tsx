@@ -7,8 +7,8 @@ import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
 
 import { cn } from '@/lib/utils'
 
-const STORAGE_KEY = 'kobra-sound-muted'
-const VOLUME_KEY = 'kobra-sound-volume'
+const STORAGE_KEY = 'blindtest-sound-muted'
+const VOLUME_KEY = 'blindtest-sound-volume'
 const DEFAULT_VOLUME = 0.5
 
 const PATCH = {

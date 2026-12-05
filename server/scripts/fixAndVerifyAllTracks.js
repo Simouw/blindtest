@@ -1,4 +1,15 @@
-﻿import fs from 'fs';
+/**
+ * Maintenance script (not part of the test suite).
+ *
+ * Re-resolves iTunes previews for tracks whose current previewUrl is dead,
+ * then REWRITES server/src/data/playlists.js in place.
+ *
+ * Requires network access and will overwrite the catalog file: run it on a
+ * clean branch and review the diff before committing.
+ *
+ * Usage: node server/scripts/fixAndVerifyAllTracks.js
+ */
+import fs from 'fs';
 import path from 'path';
 import https from 'https';
 import http from 'http';
