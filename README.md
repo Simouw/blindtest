@@ -5,11 +5,11 @@ A real-time multiplayer music quiz. Everyone in a room hears the same
 points. Built with Node.js, Socket.io, React and Vite.
 
 - **Three built-in playlists** — Rap US, 2000s Pop, Emo & Alt — with 250 tracks each.
-- **Temporary private rooms** with unpredictable invitation links and short codes.
+- **Temporary private rooms** with unpredictable invitation links, short codes and host-configurable game settings.
 - **Guest identity only** — a nickname is enough; there are no accounts.
-- **Custom track lists** — paste `Artist - Title` lines or a CSV, and the server
-  validates every track against licensed 30-second previews.
-- **10 rounds per game** (or all playable tracks for a short custom list), 30 seconds each, with a 4-second reveal.
+- **Custom track lists** — paste `Artist - Title` lines, drop an Exportify CSV, and the server validates every track against licensed 30-second previews.
+- **6-second hint window by default** — the last-chance artist/title/year clue can be configured or disabled in private rooms.
+- **10 rounds per game** by default (or all playable tracks for a short custom list), 30 seconds each, with a 4-second reveal.
 - **Typo-tolerant answers** using Levenshtein distance.
 - **Artist and title score separately**, with a combo bonus for finding both.
 - **Spoiler-free by design**: clients never receive the answer key before the reveal.
@@ -61,6 +61,29 @@ listed on the lobby. A host can also create a temporary private room:
 - The invitation page resolves the room over HTTP before asking for a nickname.
   It handles missing, expired, full, already-started and finished rooms.
 - Joining requires no Spotify or other provider authorization.
+
+### Private room settings
+
+The host configures a private room during creation and can edit it while the
+lobby is waiting (or between games). Guests see the current settings in the
+lobby and invitation page but cannot change them. Settings synchronize over the
+existing room sockets and lock while `COUNTDOWN`, `PLAYING` or `REVEALING`.
+
+| Setting | Default | Range / behaviour |
+| --- | --- | --- |
+| Songs in the game | 10, capped by playlist size | 1–50, never more than eligible tracks |
+| Round length | 30 s | 10–30 s, never above the 30-second Apple preview |
+| Hint timing | 6 s left | 1 s to one second before round end |
+| Hints | on | disabled means no last-chance cue |
+| Shuffle | on | off follows playlist order while preserving rotation |
+| Late joining | on | off rejects new seats once the game starts; reconnects still work |
+| Player limit | 16 | 2–16, cannot be lowered below connected players |
+
+Public rooms use the defaults and cannot be edited. Private defaults are
+remembered in the host's browser (`blindtest_private_settings`); the creation
+and lobby dialogs both offer **Reset to defaults**. Validation is repeated on
+the server, including playlist-size, round/help relationships, types, ranges,
+host identity and the active-game lock.
 
 ### Late joining and refresh
 
@@ -126,38 +149,56 @@ candidate against Apple's public iTunes Search API (the same licensed preview
 source as the built-in catalogs). A track is only playable when the provider
 returns an allowed HTTPS preview URL from the Apple preview CDN.
 
-The import summary shows discovered, playable, unavailable and duplicate
-counts. A game needs at least **5** playable tracks; an import is rejected with
-a clear summary if fewer survive. Lists are capped at **100** entries by default
-(`MAX_IMPORT_TRACKS`).
+The import summary shows discovered, playable, unavailable, duplicate and
+checked/not-checked counts. A game needs at least **5** playable tracks; an
+import is rejected with a clear summary if fewer survive.
+
+Large playlists are bounded and sampled rather than blindly walked:
+
+- up to **2,000** input entries (`MAX_IMPORT_ENTRIES`);
+- at most **180** preview checks (`MAX_IMPORT_CHECKS`), spread across the whole
+  list when it is larger than the budget;
+- at most **60** playable tracks kept in the room snapshot
+  (`MAX_IMPORT_TRACKS`);
+- resolution stops as soon as enough playable tracks are found, with accurate
+  progress from the import job API.
 
 The validated playlist becomes an immutable, room-scoped snapshot. Gameplay
 never calls the provider again: no repeated fetches, no rate-limit surprises in
-the middle of a round. Snapshots expire after six hours and are bound to the
+the middle of a round. Snapshots expire after twelve hours and are bound to the
 importing browser session for room creation.
 
-### Why there is no Spotify import
+Exportify CSV files are detected automatically. Drop the file (or choose it)
+and the `Track Name`, `Artist Name(s)`, `Album Name`, `Album Release Date` and
+`ISRC` columns are mapped into the same model.
+
+### Why there is no direct Spotify import
 
 **Spotify is not integrated, on purpose.** The Spotify Developer Policy
 (effective 15 May 2025) prohibits games, including trivia quizzes:
 
 > III.2 — Do not create a game, including trivia quizzes.
 
-That applies to using the Spotify Platform or Spotify Content in this game. In
-addition, since 27 November 2024 new Web API applications no longer receive
-30-second `preview_url` values, and streaming Spotify audio requires every
-listener to have Premium and to use the Web Playback SDK — neither is compatible
-with a frictionless, account-free blindtest. Public-playlist URL import would
-still be Spotify Platform use in a game and would not solve playback.
+The metadata-only architecture was re-evaluated explicitly: Spotify playlist
+discovery → track metadata → Apple previews → Blindtest game. The game
+restriction is activity-based, not audio-based. Using Spotify OAuth or the API
+to retrieve playlist metadata for a quiz is still building a game with the
+Spotify Platform. Section III.5 also restricts mixing content from another
+service (here, Apple audio) into the same product. Missing Spotify previews and
+Premium-only playback are additional reasons an audio integration would fail,
+but they are **not** the reason metadata-only integration is refused.
 
 We therefore did **not** fake an OAuth flow or ship a disabled “connect Spotify”
-button. The compliant path is independent track metadata plus licensed preview
-audio. See [docs/spotify.md](docs/spotify.md) for the evidence, exact blockers and
-alternatives (including what would be required from a licensed audio provider).
+button. The compliant path is a first-class **Exportify CSV import**: the user
+exports their own playlist outside Blindtest, drops the CSV into the creation
+dialog, and Blindtest normalizes the columns and resolves Apple previews. That
+file path does not call Spotify, receive Spotify tokens, or establish a Spotify
+integration. See [docs/spotify.md](docs/spotify.md) for the exact evidence,
+authorization requirements and licensed alternatives.
 
 Exportify's MIT-licensed request/pagination approach informed the server-side
-importer (Retry-After handling, bounded pages, null/local item filtering). No
-Spotify code is executed by Blindtest. See
+importer (Retry-After handling, bounded pages, null/local item filtering, large
+library sampling). No Spotify code is executed by Blindtest. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Tech stack
@@ -211,14 +252,17 @@ npm run client   # frontend only
 | `ROOM_TTL_MS` | server | `21600000` | Maximum private-room lifetime |
 | `ROOM_CLEANUP_INTERVAL_MS` | server | `30000` | Sweeper interval |
 | `MAX_ROOMS` | server | `300` | Total concurrent rooms |
-| `MAX_PLAYERS_PER_ROOM` | server | `16` | Room capacity |
-| `MAX_IMPORT_TRACKS` | server | `100` | Entries accepted per import |
+| `MAX_PLAYERS_PER_ROOM` | server | `16` | Hard capacity ceiling for private rooms |
+| `MAX_IMPORT_TRACKS` | server | `60` | Playable tracks kept in an imported snapshot (5–200) |
+| `MAX_IMPORT_CHECKS` | server | `180` | Maximum iTunes preview lookups per import |
+| `MAX_IMPORT_ENTRIES` | server | `2000` | Maximum CSV/plain entries accepted |
 | `IMPORT_RATE_LIMIT` | server | `12` | Imports per IP per hour |
 | `CREATE_ROOM_RATE_LIMIT` | server | `15` | Room creations per IP per 10 min |
 | `JOIN_RATE_LIMIT` | server | `60` | Join attempts per IP per minute |
 | `CODE_RATE_LIMIT` | server | `30` | Code attempts per IP per minute |
 | `GUESS_RATE_LIMIT` | server | `80` | Guesses per socket per 10 s |
 | `CHAT_RATE_LIMIT` | server | `15` | Chats per socket per 10 s |
+| `SETTINGS_RATE_LIMIT` | server | `40` | Settings updates per socket per 10 s |
 | `IMPORT_BATCH_SIZE` | server | `20` | Preview-resolution page size |
 | `VITE_SERVER_URL` | client | empty | Socket.io/API origin; empty means same origin |
 
@@ -234,8 +278,9 @@ or in client build variables.
    - Artist: `300 + 15 × remaining seconds`
    - Title: `400 + 20 × remaining seconds`
    - Both in the same round: `+250` combo bonus
-4. With 3 seconds left, a clue appears: the artist's initial, the number of
-   words in the title, and the release year.
+4. With six seconds left by default, a clue appears: the artist's initial, the
+   number of words in the title, and the release year. Private hosts can change
+   the timing or turn hints off.
 5. A 4-second reveal shows the artwork, title, artist and year, then the next
    round starts automatically. The host can skip ahead.
 6. Tracks played in the last two games of a playlist are excluded from the next
@@ -264,7 +309,10 @@ The server suite covers:
 - multiple concurrent rooms, cross-room isolation and host authorization;
 - room expiration/cleanup and timer teardown;
 - duplicate score prevention and answer-leakage checks;
-- CSV/plain parsing, deduplication, unavailable/insufficient tracks;
+- CSV/plain parsing, full Exportify header detection, deduplication, unavailable/insufficient tracks;
+- large-playlist sampling, preview-check budgets and async import jobs;
+- 6-second default and configurable hint timing, disabled hints, round counts/durations, shuffle, late-join and player-limit settings;
+- settings validation, host-only updates, real-time synchronization, reset and active-game locking;
 - provider retries (`429`/`Retry-After`, `5xx`), missing previews and pagination;
 - the existing gameplay regression suite.
 
@@ -284,8 +332,8 @@ OAuth or Web API integration exists.
    reveal, scoreboard and chat.
 5. Refresh the guest window during play and verify the seat/score resume.
 6. Leave and rejoin to verify host transfer and the lobby discovery copy.
-7. Create a room from a pasted track list; verify the import summary and that
-   the room refuses fewer than five playable tracks.
+7. Create a room from a pasted/Exportify CSV track list; verify the import summary, settings, and that the room refuses fewer than five playable tracks.
+8. Edit settings from the host lobby and verify a second client sees the summary update.
 
 ## Deployment
 
@@ -343,6 +391,7 @@ blindtest/
 ├── .env.example                 # Environment template
 ├── vercel.json                  # Static client SPA deployment
 ├── docs/spotify.md              # Feasibility findings and compliant path
+├── docs/room-settings.md        # Private-room settings, defaults and lifecycle
 ├── THIRD_PARTY_NOTICES.md       # Exportify MIT attribution
 ├── design.md                    # Design decisions and visual system
 ├── server/
@@ -351,10 +400,11 @@ blindtest/
 │   │   ├── server.js            # Express + Socket.io gateway and REST API
 │   │   ├── gameEngine.js        # Rooms, rounds, timers, scoring, reconnection
 │   │   ├── identity.js          # Nicknames, guest ids, resume tokens
+│   │   ├── roomSettings.js      # Authoritative private-room settings
 │   │   ├── playlistRegistry.js  # Built-in + imported playlist snapshots
 │   │   ├── rateLimiter.js       # Process-local sliding windows
 │   │   ├── fuzzyMatch.js        # Normalization and Levenshtein matching
-│   │   ├── import/              # Parser, iTunes resolver, import service
+│   │   ├── import/              # Parser, resolver, job store, import service
 │   │   └── data/playlists.js    # Three 250-track catalogs
 │   └── test/                    # Unit, socket and regression suites
 └── client/
@@ -384,8 +434,9 @@ downloaded. Preview URLs are external and may expire or differ by storefront
 
 ## Known limitations
 
-- Spotify import is not available and is not represented as a working feature;
-  Spotify's policy prohibits games and quizzes. See [docs/spotify.md](docs/spotify.md).
+- Spotify direct import is not available and is not represented as a working
+  feature. Metadata-only integration is still covered by the game restriction;
+  use the first-class Exportify CSV path. See [docs/spotify.md](docs/spotify.md).
 - Apple previews are 30-second AAC clips, not full tracks. Some tracks have no
   preview, may be region-restricted, or may change availability over time.
 - Imported playlists are validated against Apple's catalog, so a track that is

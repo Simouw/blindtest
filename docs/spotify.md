@@ -3,6 +3,12 @@
 Status: **not integrated**. This document explains why, what was audited, and
 what a compliant custom-playlist path looks like in Blindtest.
 
+The player-facing reason is the game restriction, not preview URLs or Premium.
+Blindtest does not need Spotify playback: it needs playlist discovery and
+metadata, followed by Apple's licensed preview pipeline. That separation does
+not resolve the policy question, because Spotify's prohibition is on building a
+game with the Spotify Platform, regardless of where the audio comes from.
+
 Research date: December 2026. Policies and API behaviour can change; re-check the
 linked sources before revisiting this decision.
 
@@ -19,6 +25,38 @@ audio source already used by the built-in catalogs. This keeps the game
 account-free and avoids presenting an unsupported integration as functional.
 
 ## Evidence
+
+### 0. Metadata-only use is still covered by the game restriction
+
+The requested architecture was re-evaluated specifically as:
+
+```
+Spotify playlist discovery -> metadata -> Apple preview resolution -> game
+```
+
+This is still a “game, including trivia quizzes” built using Spotify Platform
+data. The policy does not say “do not stream Spotify audio in a game”; it says
+“do not create a game”. The method used to retrieve the playlist (OAuth, client
+credentials, a pasted public URL, or an exported CSV handled only after the user
+leaves Spotify) determines whether Spotify's API is involved, not whether the
+product is a game. Direct Spotify OAuth / API retrieval would therefore be a
+policy violation even if every round used Apple audio.
+
+Section III.5 adds a second concern for a mixed-provider implementation:
+
+> Do not create any product or service which is integrated with streams or
+> content from another service.
+
+Combining Spotify playlist content with another provider's audio in one game is
+the kind of cross-service integration that needs legal review and, at minimum,
+written permission. An independent CSV that the user exports themselves and
+uploads as a file is materially different: Blindtest does not call Spotify, does
+not receive a Spotify token, and does not establish a Spotify integration. The
+user is supplying a document they already own.
+
+The absence of `preview_url` and the Premium requirement are **not** the reasons
+for this decision. They are additional reasons why a Spotify-audio implementation
+would fail, but metadata-only use is already prohibited by the game rule.
 
 ### 1. Spotify's Developer Policy prohibits games and quizzes
 
@@ -120,23 +158,32 @@ Exportify was inspected for its actual implementation, not just its README:
   artist, album, release date, artwork and ISRC.
 
 Blindtest's server importer reuses the **approach** (bounded pages, Retry-After,
-server-side normalization, explicit unavailable/duplicate counts) but not
-Spotify-specific client code or OAuth. Exportify's MIT notice is preserved in
+server-side normalization, explicit unavailable/duplicate counts, sampling a
+large library instead of blindly walking it) but not Spotify-specific client
+code or OAuth. The CSV header mapping is deliberately compatible with
+Exportify's exported columns. Exportify's MIT notice is preserved in
 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## The compliant path implemented instead
 
-1. The host pastes an independent track list or CSV, or imports a file they
-   already own.
-2. The server parses and deduplicates up to `MAX_IMPORT_TRACKS` entries.
-3. Each candidate is matched to an Apple iTunes Search result. The match must
+1. The host exports a playlist themselves with Exportify (or supplies any
+   independent list) and drops the CSV into Blindtest. Blindtest never calls
+   Spotify and never receives a Spotify token.
+2. The server auto-detects Exportify headers (`Track Name`, `Artist Name(s)`,
+   `Album Name`, `Album Release Date`, `ISRC`, and the surrounding columns),
+   plus plain `Artist - Title` lists and generic CSVs.
+3. The server parses and deduplicates up to `MAX_IMPORT_ENTRIES` entries,
+   samples candidates across large playlists, and checks at most
+   `MAX_IMPORT_CHECKS` previews with bounded concurrency.
+4. Each candidate is matched to an Apple iTunes Search result. The match must
    have an acceptable title/artist similarity and an HTTPS preview URL on an
    allow-listed Apple preview host.
-4. Unavailable tracks are excluded and counted. Fewer than five playable tracks
-   rejects the import with a summary.
-5. The playable set becomes an immutable room-scoped snapshot. Gameplay performs
+5. Unavailable tracks are excluded and counted. The importer stops once it has
+   enough playable tracks, reports checked/not-checked counts, and rejects the
+   import if fewer than five playable tracks remain.
+6. The playable set becomes an immutable room-scoped snapshot. Gameplay performs
    no provider calls.
-6. No Spotify account, token, client secret or participant authorization is
+7. No Spotify account, token, client secret or participant authorization is
    involved.
 
 This is not a claim that every track in the world is available. Apple preview
