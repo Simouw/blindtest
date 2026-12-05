@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Link, Music2, Play, SkipForward, Trophy, Volume2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Link, Music2, Play, SkipForward, Trophy, Volume2 } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import AudioPlayer from './AudioPlayer';
 import VolumeControl from './VolumeControl';
@@ -8,9 +8,10 @@ import Leaderboard from './Leaderboard';
 import RoomChat from './RoomChat';
 import BrandMark from './BrandMark';
 import { SoundToggle } from './ui/sound';
+import { roomInviteUrl } from '../lib/roomLink';
 
 function RoundProgress({ current, total, status }) {
-  return <div className="round-progress" aria-label={`Round ${current} of ${total}`}>
+  return <div className="round-progress" style={{ gridTemplateColumns: `repeat(${Math.max(1, total)}, 1fr)` }} aria-label={`Round ${current} of ${total}`}>
     {Array.from({ length: total }, (_, index) => {
       const round = index + 1;
       return <span key={round} className={round < current ? 'done' : round === current && status !== 'ENDED' ? 'current' : ''} />;
@@ -36,21 +37,22 @@ export default function GameRoom() {
   useEffect(() => { localStorage.setItem('blindtest_volume', volume); }, [volume]);
   useEffect(() => { localStorage.setItem('blindtest_muted', isMuted); }, [isMuted]);
 
-  const isHost = currentRoom.hostId === socket?.id;
-  const host = leaderboard.find(player => player.id === currentRoom.hostId);
+  const isHost = currentRoom.isHost;
+  const host = leaderboard.find(player => player.isHost) || leaderboard.find(player => player.id === currentRoom.hostPlayerId);
+  const myPlayerId = currentRoom.myPlayerId || socket?.id;
   const roundNumber = roundData?.roundIndex || revealedTrack?.roundIndex || currentRoom.currentTrackIndex + 1;
   const totalRounds = roundData?.totalRounds || currentRoom.totalTracks || 10;
   const playing = gameStatus === 'PLAYING';
   const revealing = gameStatus === 'REVEALING';
   const waiting = gameStatus === 'LOBBY';
   const ended = gameStatus === 'ENDED';
-  const me = leaderboard.find(player => player.id === socket?.id);
+  const me = leaderboard.find(player => player.id === myPlayerId);
   const allFound = myPlayerState.foundArtist && myPlayerState.foundTitle;
-  const shareUrl = new URL(window.location.href);
-  shareUrl.searchParams.set('room', currentRoom.id);
+  const shareUrl = roomInviteUrl(currentRoom.id);
+  const connectedPlayers = leaderboard.filter(player => player.connected !== false).length;
 
   const copyInvite = async () => {
-    try { await navigator.clipboard.writeText(shareUrl.toString()); setInviteStatus('Copied'); }
+    try { await navigator.clipboard.writeText(shareUrl); setInviteStatus('Copied'); setTimeout(() => setInviteStatus(''), 2000); }
     catch { setShowInvite(true); setInviteStatus('Copy below'); }
   };
   const begin = () => { audio.current?.checkSound(true); startGame(); };
@@ -61,17 +63,17 @@ export default function GameRoom() {
     <header className="game-header">
       <div className="game-heading">
         <button className="icon-button" data-slot="button" data-variant="ghost" onClick={leaveRoom} aria-label="Leave room"><ArrowLeft size={20} /></button>
-        <div><span className="eyebrow">LIVE ROOM</span><h1>{currentRoom.name}</h1></div>
+        <div><span className="eyebrow">LIVE ROOM{currentRoom.code ? ` · ${currentRoom.code}` : ''}</span><h1>{currentRoom.name}</h1></div>
       </div>
       <div className="game-header-actions">
-        <button className="button secondary invite-button" data-sound="copy" data-success={inviteStatus === 'Copied' || undefined} onClick={copyInvite}><Link size={16} /><span>{inviteStatus || 'Invite'}</span></button>
+        <button className="button secondary invite-button" data-sound="copy" data-success={inviteStatus === 'Copied' || undefined} onClick={copyInvite}>{inviteStatus === 'Copied' ? <Check size={16} /> : <Link size={16} />}<span>{inviteStatus || 'Invite'}</span></button>
         <SoundToggle className="ui-sound-toggle" title="Toggle interface sounds" />
         <VolumeControl {...{ volume, isMuted }} onVolumeChange={value => { setVolume(value); if (value > 0) setIsMuted(false); }} onToggleMute={() => { if (volume === 0) { setVolume(0.8); setIsMuted(false); } else setIsMuted(value => !value); }} />
       </div>
     </header>
 
     <span className="sr-only" role="status">{inviteStatus}</span>
-    {showInvite && <input className="share-fallback" aria-label="Room invitation link" readOnly value={shareUrl.toString()} onFocus={event => event.target.select()} />}
+    {showInvite && <input className="share-fallback" aria-label="Room invitation link" readOnly value={shareUrl} onFocus={event => event.target.select()} />}
 
     <main className="game-layout">
       <div className="game-main">
@@ -84,11 +86,16 @@ export default function GameRoom() {
           <div className="stage-content">
             {waiting && <div className="waiting-content">
               <div className="stage-symbol"><BrandMark /></div>
-              <p className="eyebrow">{leaderboard.length} {leaderboard.length === 1 ? 'PLAYER' : 'PLAYERS'} IN</p>
-              <h2>{leaderboard.length === 1 ? 'Your listening room is ready.' : 'Everyone in? Let’s play.'}</h2>
-              <p>{leaderboard.length === 1 ? 'Start solo now, or invite someone before the first song.' : 'Same clip, same clock. Fast answers earn more.'}</p>
+              <p className="eyebrow">{currentRoom.playlistName} · {connectedPlayers} {connectedPlayers === 1 ? 'PLAYER' : 'PLAYERS'} IN</p>
+              <h2>{connectedPlayers === 1 ? 'Your listening room is ready.' : 'Everyone in? Let’s play.'}</h2>
+              <p>{connectedPlayers === 1 ? 'Start solo now, or invite someone before the first song.' : 'Same clip, same clock. Fast answers earn more.'}</p>
+              <div className="waiting-room-bar">
+                <div className="waiting-code"><span className="eyebrow">ROOM CODE</span><strong>{currentRoom.code || '—'}</strong></div>
+                <div className="waiting-playlist"><span className="eyebrow">PLAYLIST</span><strong>{currentRoom.playlistName}</strong></div>
+                <button type="button" className="button secondary" onClick={copyInvite}>{inviteStatus === 'Copied' ? <Check size={15} /> : <Link size={15} />}{inviteStatus || 'Copy invite link'}</button>
+              </div>
               <div className="start-actions">
-                {isHost ? <button className="button primary large" data-slot="button" disabled={!connected || pending} onClick={begin}><Play size={17} fill="currentColor" />{pending ? 'Starting…' : 'Start the game'}</button> : <p className="host-note">Waiting for {host?.nickname || 'the host'} to start.</p>}
+                {isHost ? <button className="button primary large" data-slot="button" disabled={!connected || pending} onClick={begin}><Play size={17} fill="currentColor" />{pending ? 'Starting…' : 'Start the game'}</button> : <p className="host-note">{host?.connected === false ? 'The host is reconnecting…' : `Waiting for ${host?.nickname || 'the host'} to start.`}</p>}
                 <button className="text-button" data-slot="button" data-variant="ghost" onClick={() => { audio.current?.checkSound(); setSoundChecked(true); }}><Volume2 size={16} />{soundChecked ? 'Test again' : 'Test music sound'}</button>
               </div>
             </div>}
@@ -152,7 +159,7 @@ export default function GameRoom() {
       </div>
 
       <aside className="game-sidebar">
-        <Leaderboard players={leaderboard} currentUserId={socket?.id} playing={playing} />
+        <Leaderboard players={leaderboard} currentUserId={myPlayerId} playing={playing} />
         <RoomChat messages={chatMessages} onSendMessage={sendChatMessage} disabled={!connected} />
       </aside>
     </main>

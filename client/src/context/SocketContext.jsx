@@ -1,13 +1,22 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
+import { getGuestId, clearRoomSession, readRoomSession, saveRoomSession } from '../lib/identity';
+import { getLegacyRoomId, getRoomIdFromPath, roomPath } from '../lib/roomLink';
 
 const SocketContext = createContext(null);
 const emptyPlayer = { foundArtist: false, foundTitle: false, score: 0, roundScore: 0, passed: false };
 
+const serverUrl = (import.meta.env.VITE_SERVER_URL || '').replace(/\/$/, '') || window.location.origin;
+
 export function SocketProvider({ children }) {
   const socketRef = useRef(null);
   const pendingTimer = useRef(null);
+  const currentRoomRef = useRef(null);
+  const pendingSession = useRef(null);
+  const resumeSession = useRef(null);
   const [connected, setConnected] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [rooms, setRooms] = useState([]);
   const [currentRoom, setCurrentRoom] = useState(null);
   const [gameStatus, setGameStatus] = useState('LOBBY');
@@ -26,51 +35,121 @@ export function SocketProvider({ children }) {
   const [pending, setPending] = useState(false);
 
   const reset = () => {
+    currentRoomRef.current = null;
     setCurrentRoom(null); setGameStatus('LOBBY'); setRoundData(null); setRoundCue(null);
     setRevealedTrack(null); setGameEndedData(null); setCountdown(null);
     setMyPlayerState(emptyPlayer); setLastFeedback(null); setChatMessages([]);
+    setRemainingTime(30); setRevealRemaining(0);
   };
   const finishRequest = () => { clearTimeout(pendingTimer.current); setPending(false); };
 
+  const setRoom = room => {
+    currentRoomRef.current = room;
+    setCurrentRoom(room);
+  };
+
   useEffect(() => {
-    const socket = io(import.meta.env.VITE_SERVER_URL || window.location.origin, {
-      reconnectionDelay: 1000, reconnectionDelayMax: 5000
+    const socket = io(serverUrl, {
+      reconnectionDelay: 700, reconnectionDelayMax: 4000
     });
     socketRef.current = socket;
-    socket.on('connect', () => setConnected(true));
-    socket.on('disconnect', () => {
-      setConnected(false); finishRequest(); reset();
-      setError('Connection interrupted. Rejoin a room when you’re back online. Your previous score has been reset.');
+
+    const routeRoom = getRoomIdFromPath() || getLegacyRoomId();
+
+    const attemptResume = () => {
+      const activeRoom = currentRoomRef.current;
+      const fallback = readRoomSession();
+      const session = activeRoom
+        ? readRoomSession(activeRoom.id)
+        : routeRoom
+          ? readRoomSession(routeRoom)
+          : fallback && Date.now() - (fallback.savedAt || 0) < 2 * 60 * 1000
+            ? fallback
+            : null;
+      if (!session) { setResuming(false); return; }
+      resumeSession.current = session;
+      setResuming(true);
+      socket.emit('resume_room', { roomId: session.roomId, playerToken: session.playerToken });
+    };
+
+    socket.on('connect', () => {
+      setConnected(true);
+      setReconnecting(false);
+      attemptResume();
     });
+    socket.on('disconnect', () => {
+      setConnected(false);
+      finishRequest();
+      if (currentRoomRef.current) {
+        setReconnecting(true);
+        setError('Connection interrupted. Your seat is being held while we reconnect.');
+      }
+    });
+    socket.on('connect_error', () => {
+      setConnected(false);
+    });
+
     socket.on('rooms_list', setRooms);
-    const reportError = ({ message }) => { finishRequest(); setError(message); };
+
+    const reportError = ({ message }) => { finishRequest(); setResuming(false); setError(message); };
     socket.on('game_error', reportError);
     socket.on('error', reportError);
+
+    socket.on('session_issued', session => {
+      pendingSession.current = session;
+      saveRoomSession(session);
+    });
+
     socket.on('room_joined', room => {
-      reset(); finishRequest(); setError(''); setCurrentRoom(room);
+      const session = pendingSession.current?.roomId === room.id ? pendingSession.current : readRoomSession(room.id);
+      if (session) saveRoomSession(session);
+      pendingSession.current = null;
+      resumeSession.current = null;
+      finishRequest(); setError(''); setResuming(false); setReconnecting(false);
+      reset();
+      setRoom(room);
       setGameStatus(room.status); setLeaderboard(room.leaderboard || []);
       setMyPlayerState(room.myState || emptyPlayer);
-      const url = new URL(window.location.href); url.searchParams.set('room', room.id);
-      window.history.replaceState({}, '', url);
+      if (getRoomIdFromPath() !== room.id) window.history.replaceState({}, '', roomPath(room.id));
     });
+
+    socket.on('resume_failed', ({ message }) => {
+      const session = resumeSession.current;
+      resumeSession.current = null;
+      if (session) clearRoomSession(session.roomId);
+      setResuming(false); setReconnecting(false);
+      reset();
+      setError(message || 'Your seat expired. Join the room again.');
+    });
+
     socket.on('room_update', room => {
-      setCurrentRoom(room); setGameStatus(room.status); setLeaderboard(room.leaderboard || []);
+      setRoom(room); setGameStatus(room.status); setLeaderboard(room.leaderboard || []);
       if (room.myState) setMyPlayerState(room.myState);
     });
     socket.on('leaderboard_update', ({ leaderboard }) => setLeaderboard(leaderboard));
-    socket.on('chat_message', msg => setChatMessages(prev => [...prev.slice(-59), msg]));
+    socket.on('chat_message', msg => setChatMessages(prev => [...prev.slice(-79), msg]));
     socket.on('countdown_started', ({ countdown, roomState }) => {
       finishRequest(); setGameStatus('COUNTDOWN'); setCountdown(countdown);
       setGameEndedData(null); setRevealedTrack(null); setRoundData(null); setLastFeedback(null);
       setMyPlayerState(emptyPlayer);
-      if (roomState) { setCurrentRoom(roomState); setLeaderboard(roomState.leaderboard || []); }
+      if (roomState) {
+        setCurrentRoom(previous => {
+          const merged = previous
+            ? { ...previous, ...roomState, isHost: previous.isHost, myPlayerId: previous.myPlayerId, myState: previous.myState }
+            : roomState;
+          currentRoomRef.current = merged;
+          return merged;
+        });
+        setLeaderboard(roomState.leaderboard || []);
+      }
     });
     socket.on('countdown_tick', ({ countdown }) => setCountdown(countdown));
     socket.on('round_started', data => {
       setGameStatus('PLAYING'); setCountdown(null); setRoundData(data);
       setRoundCue(data.cue || null);
       setRemainingTime(data.remaining ?? data.duration); setRevealedTrack(null); setLastFeedback(null);
-      setMyPlayerState(prev => ({ ...prev, foundArtist: false, foundTitle: false, roundScore: 0, passed: false }));
+      if (data.myState) setMyPlayerState(data.myState);
+      else setMyPlayerState(prev => ({ ...prev, foundArtist: false, foundTitle: false, roundScore: 0, passed: false }));
     });
     socket.on('timer_tick', ({ remaining }) => setRemainingTime(remaining));
     socket.on('last_chance_cue', setRoundCue);
@@ -85,12 +164,37 @@ export function SocketProvider({ children }) {
     socket.on('round_ended', data => {
       setGameStatus('REVEALING'); setRevealedTrack(data); setRevealRemaining(data.duration);
       setLeaderboard(data.leaderboard || []);
+      setCurrentRoom(previous => previous ? { ...previous, status: 'REVEALING' } : previous);
     });
     socket.on('game_ended', data => {
       setGameStatus('ENDED'); setGameEndedData(data); setLeaderboard(data.leaderboard || []);
       setRoundData(null);
+      setCurrentRoom(previous => {
+        const next = previous ? { ...previous, status: 'ENDED' } : previous;
+        currentRoomRef.current = next;
+        return next;
+      });
     });
-    return () => { clearTimeout(pendingTimer.current); socket.close(); };
+    socket.on('room_closed', ({ message }) => {
+      const roomId = currentRoomRef.current?.id;
+      if (roomId) clearRoomSession(roomId);
+      finishRequest(); reset(); setResuming(false); setReconnecting(false);
+      setError(message || 'This room has closed.');
+      window.history.replaceState({}, '', '/');
+    });
+    socket.on('session_replaced', ({ message }) => {
+      reset(); setResuming(false); setReconnecting(false);
+      setError(message || 'This player opened the room in another tab.');
+      window.history.replaceState({}, '', '/');
+    });
+
+    return () => {
+      clearTimeout(pendingTimer.current);
+      socket.close();
+    };
+    // A socket instance lives for the whole app session; route changes must not
+    // tear it down or drop a live seat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const emit = (event, data) => {
@@ -101,24 +205,65 @@ export function SocketProvider({ children }) {
     if (pending || !socketRef.current?.connected) return;
     setError(''); setPending(true); emit(event, data);
     clearTimeout(pendingTimer.current);
-    pendingTimer.current = setTimeout(() => { setPending(false); setError('That took too long. Please try again.'); }, 8000);
-  };
-  const leaveRoom = () => {
-    emit('leave_room'); finishRequest(); reset(); setError('');
-    const url = new URL(window.location.href); url.searchParams.delete('room');
-    window.history.replaceState({}, '', url);
+    pendingTimer.current = setTimeout(() => { setPending(false); setError('That took too long. Please try again.'); }, 10000);
   };
 
+  const leaveRoom = () => {
+    const roomId = currentRoomRef.current?.id;
+    emit('leave_room'); finishRequest(); reset(); setError('');
+    if (roomId) clearRoomSession(roomId);
+    if (getRoomIdFromPath()) window.history.replaceState({}, '', '/');
+  };
+
+  const guestId = getGuestId();
+
+  const fetchRoomInfo = async roomId => {
+    const response = await fetch(`${serverUrl}/api/rooms/${encodeURIComponent(roomId)}`, {
+      headers: { accept: 'application/json' }
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data.error || 'This room is not available.');
+      error.code = data.code || 'room_not_found';
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  };
+
+  const importPlaylist = async ({ name, text, tracks }) => {
+    const response = await fetch(`${serverUrl}/api/playlists/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ name, text, tracks, guestId })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data.error || 'The playlist could not be imported.');
+      error.code = data.code || 'import_failed';
+      error.details = data;
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  };
+
+  const startGame = () => request('start_game');
+  const joinRoom = (roomId, nickname, avatar) => request('join_room', { roomId, nickname, avatar });
+  const joinByCode = (code, nickname, avatar) => request('join_room', { code, nickname, avatar });
+  const createRoom = (name, playlistId, nickname, avatar) => request('create_room', {
+    name, playlistId, nickname, avatar, guestId
+  });
+
   return <SocketContext.Provider value={{
-    socket: socketRef.current, connected, rooms, currentRoom, gameStatus, countdown, remainingTime,
+    socket: socketRef.current, connected, reconnecting, resuming, rooms, currentRoom, gameStatus, countdown, remainingTime,
     revealRemaining, roundData, roundCue, revealedTrack, leaderboard, myPlayerState, chatMessages,
     lastFeedback, gameEndedData, error, pending, clearError: () => setError(''),
-    joinRoom: (roomId, nickname, avatar) => request('join_room', { roomId, nickname, avatar }),
-    createRoom: (name, playlistId, nickname, avatar) => request('create_room', { name, playlistId, nickname, avatar }),
-    leaveRoom, startGame: () => request('start_game'),
+    guestId, joinRoom, joinByCode, createRoom, leaveRoom, startGame,
     submitGuess: guess => emit('submit_guess', { guess }),
     sendChatMessage: text => emit('send_chat_message', { text }),
-    passRound: () => emit('pass_round'), nextRound: () => emit('next_round')
+    passRound: () => emit('pass_round'), nextRound: () => emit('next_round'),
+    fetchRoomInfo, importPlaylist
   }}>{children}</SocketContext.Provider>;
 }
 

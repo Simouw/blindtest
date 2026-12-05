@@ -3,7 +3,7 @@ import { ArrowUpRight, RefreshCw, Volume2 } from 'lucide-react';
 import BrandMark from './BrandMark';
 import { SoundToggle } from './ui/sound';
 
-export default function ConnectingScreen({ isPreview = false }) {
+export default function ConnectingScreen({ isPreview = false, reconnecting = false }) {
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
@@ -34,7 +34,7 @@ export default function ConnectingScreen({ isPreview = false }) {
           <span>blindtest<span className="brand-dot">.</span></span>
         </a>
         <div className="header-tools">
-          <span className="connection-state"><i />Connecting</span>
+          <span className="connection-state"><i />{reconnecting ? 'Reconnecting' : 'Connecting'}</span>
           <SoundToggle />
         </div>
       </header>
@@ -61,10 +61,12 @@ export default function ConnectingScreen({ isPreview = false }) {
               <div className="stage-symbol">
                 <BrandMark />
               </div>
-              <p className="eyebrow">LIVE MULTIPLAYER SESSION</p>
-              <h2>Starting the listening room.</h2>
+              <p className="eyebrow">{reconnecting ? 'RESTORING YOUR SEAT' : 'LIVE MULTIPLAYER SESSION'}</p>
+              <h2>{reconnecting ? 'Reconnecting to the room.' : 'Starting the listening room.'}</h2>
               <p>
-                {seconds < 8
+                {reconnecting
+                  ? 'Your score and seat are held while the connection comes back. If it takes too long, the invitation link will let you rejoin.'
+                  : seconds < 8
                   ? "Connecting to the real-time game network. Solo and multiplayer rooms will open automatically."
                   : seconds < 25
                   ? "The game server is waking up and preparing the audio catalogs. Almost ready..."

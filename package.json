@@ -1,13 +1,14 @@
 {
   "name": "blindtest-multiplayer",
   "version": "1.0.0",
-  "description": "Blindtest multijoueur en temps réel avec Node.js, Socket.io, React et Tailwind CSS",
+  "description": "Real-time multiplayer music blindtest built with Node.js, Socket.io, React and Tailwind CSS",
   "scripts": {
     "install:all": "npm install && npm --prefix server install && npm --prefix client install",
     "server": "npm --prefix server run dev",
     "client": "npm --prefix client run dev",
     "dev": "concurrently -n \"SERVER,CLIENT\" -c \"magenta,cyan\" \"npm run server\" \"npm run client\"",
-    "build": "npm --prefix client run build"
+    "build": "npm --prefix client run build",
+    "test": "npm --prefix server test && npm --prefix client test"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

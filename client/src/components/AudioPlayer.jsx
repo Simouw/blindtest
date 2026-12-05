@@ -51,7 +51,7 @@ export default forwardRef(function AudioPlayer({ round, active, volume, isMuted,
       update('loading'); element.src = round.previewUrl; element.load(); play();
     } else { element.pause(); element.removeAttribute('src'); element.load(); update('idle'); }
     return () => { generation.current++; element.pause(); };
-  }, [round?.previewUrl, round?.startedAt, active]);
+  }, [round?.previewUrl, round?.startedAt, round?.syncId, active]);
   const seekToLive = () => {
     if (!active || !round) return;
     const position = sync.current.offset + (Date.now() - sync.current.received) / 1000;
