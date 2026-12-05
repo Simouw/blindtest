@@ -168,7 +168,17 @@ export class GameManager {
     return tracks.filter(track => !excluded.has(track.id)).length;
   }
 
-  selectTracksForGame(playlistId, count = TRACKS_PER_GAME, { recordHistory = true } = {}) {
+  recordTracksInHistory(playlistId, tracks) {
+    let history = this.playlistHistories.get(playlistId);
+    if (!history) {
+      history = [];
+      this.playlistHistories.set(playlistId, history);
+    }
+    history.push(new Set(tracks.map(track => track.id)));
+    if (history.length > 2) history.shift();
+  }
+
+  selectTracksForGame(playlistId, count = TRACKS_PER_GAME) {
     const allTracks = this.getPlaylistTracks(playlistId);
     if (allTracks.length === 0) return [];
 
@@ -183,14 +193,7 @@ export class GameManager {
     }
 
     const selected = shuffle(available).slice(0, Math.min(count, available.length));
-    if (!recordHistory) return selected;
-    let history = this.playlistHistories.get(playlistId);
-    if (!history) {
-      history = [];
-      this.playlistHistories.set(playlistId, history);
-    }
-    history.push(new Set(selected.map(track => track.id)));
-    if (history.length > 2) history.shift();
+    this.recordTracksInHistory(playlistId, selected);
     return selected;
   }
 
@@ -303,7 +306,7 @@ export class GameManager {
     let roomCode = (identity.code || '').toUpperCase();
     if (this.codeToRoomId.has(roomCode)) roomCode = this.generateRoomIdentity().code;
 
-    const selectedTracks = this.selectTracksForGame(playlistId, TRACKS_PER_GAME, { recordHistory: false });
+    const selectedTracks = this.selectTracksForGame(playlistId, TRACKS_PER_GAME);
     const room = {
       id: identity.id,
       code: roomCode,
@@ -983,7 +986,7 @@ export class GameManager {
     room.status = 'LOBBY';
     room.currentTrackIndex = 0;
     room.hostId = null;
-    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME, { recordHistory: false });
+    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME);
     room.history = [];
     room.revealData = null;
     room.revealRemaining = 0;
