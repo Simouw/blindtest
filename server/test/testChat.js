@@ -10,6 +10,7 @@ async function testChat() {
   const httpServer = createServer(app);
   const io = new Server(httpServer);
   const gm = new GameManager(io);
+  gm.createRoom({ id: 'chat-test-room', name: 'Chat room', playlistId: 'rap_us' });
 
   io.on('connection', (socket) => {
     socket.on('join_room', ({ roomId, nickname, avatar }) => {

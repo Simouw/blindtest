@@ -1,10 +1,25 @@
 /**
  * Multiplayer Blindtest Game Engine
- * Manages rooms, rounds, synchronized timers, scores, streaks, and in-game chat.
+ *
+ * One authoritative engine for every room. Built-in and imported playlists are
+ * supplied by the PlaylistRegistry, so rounds, scoring, streaks, timers and
+ * chat behave identically regardless of where the track list came from.
+ *
+ * Rooms are in memory on purpose. The deployment is a single long-running Node
+ * process; see README for restart and multi-instance behaviour.
  */
 
-import { PLAYLISTS } from './data/playlists.js';
+import { randomBytes } from 'node:crypto';
+import { PlaylistRegistry } from './playlistRegistry.js';
 import { evaluateSubmission } from './fuzzyMatch.js';
+import {
+  createPlayerId,
+  createPlayerToken,
+  sanitizeAvatar,
+  sanitizeDisplayText,
+  uniqueNickname,
+  validateNickname
+} from './identity.js';
 
 // Phase durations in seconds
 export const COUNTDOWN_DURATION = 2;
@@ -12,9 +27,33 @@ export const ROUND_DURATION = 30;
 export const REVEAL_DURATION = 4;
 export const TRACKS_PER_GAME = 10;
 
-/**
- * Fisher-Yates shuffle algorithm
- */
+const ROOM_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const DEFAULT_ROOM_IDS = new Set(['rap-us-room', 'pop-2000-room', 'emo-alt-room']);
+const TOMBSTONE_TTL_MS = 15 * 60 * 1000;
+
+function envInt(name, fallback) {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+export const DEFAULT_CONFIG = Object.freeze({
+  reconnectGraceMs: envInt('RECONNECT_GRACE_MS', 60_000),
+  emptyRoomTtlMs: envInt('EMPTY_ROOM_TTL_MS', 10 * 60_000),
+  roomTtlMs: envInt('ROOM_TTL_MS', 6 * 60 * 60_000),
+  cleanupIntervalMs: envInt('ROOM_CLEANUP_INTERVAL_MS', 30_000),
+  maxRooms: envInt('MAX_ROOMS', 300),
+  maxPlayersPerRoom: envInt('MAX_PLAYERS_PER_ROOM', 16)
+});
+
+export class GameError extends Error {
+  constructor(message, code = 'game_error', details = {}) {
+    super(message);
+    this.name = 'GameError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
 function shuffle(array) {
   const arr = [...array];
   for (let i = arr.length - 1; i > 0; i--) {
@@ -22,6 +61,13 @@ function shuffle(array) {
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+function randomFromAlphabet(length) {
+  const bytes = randomBytes(length);
+  let result = '';
+  for (let i = 0; i < length; i++) result += ROOM_ID_ALPHABET[bytes[i] % ROOM_ID_ALPHABET.length];
+  return result;
 }
 
 function createLastChanceCue(track) {
@@ -34,285 +80,551 @@ function createLastChanceCue(track) {
   };
 }
 
+function nowTime() {
+  return Date.now();
+}
+
 export class GameManager {
-  constructor(io) {
+  constructor(io, {
+    playlistRegistry = new PlaylistRegistry(),
+    now = nowTime,
+    reconnectGraceMs = DEFAULT_CONFIG.reconnectGraceMs,
+    emptyRoomTtlMs = DEFAULT_CONFIG.emptyRoomTtlMs,
+    roomTtlMs = DEFAULT_CONFIG.roomTtlMs,
+    cleanupIntervalMs = DEFAULT_CONFIG.cleanupIntervalMs,
+    maxRooms = DEFAULT_CONFIG.maxRooms,
+    maxPlayersPerRoom = DEFAULT_CONFIG.maxPlayersPerRoom,
+    allowImplicitRooms = false,
+    autoCleanup = true
+  } = {}) {
     this.io = io;
+    this.now = now;
+    this.registry = playlistRegistry;
+    this.reconnectGraceMs = reconnectGraceMs;
+    this.emptyRoomTtlMs = emptyRoomTtlMs;
+    this.roomTtlMs = roomTtlMs;
+    this.maxRooms = maxRooms;
+    this.maxPlayersPerRoom = maxPlayersPerRoom;
+    this.allowImplicitRooms = allowImplicitRooms;
     this.rooms = new Map(); // roomId -> Room
-    // Tracks played per playlist across the LAST 2 GAMES (history of array of Sets)
+    this.codeToRoomId = new Map();
+    this.expiredRooms = new Map(); // roomId -> public tombstone summary
     this.playlistHistories = new Map(); // playlistId -> Array<Set<trackId>>
     this.initDefaultRooms();
+    this.cleanupTimer = null;
+    if (autoCleanup) {
+      this.cleanupTimer = setInterval(() => this.cleanup(), cleanupIntervalMs);
+      this.cleanupTimer?.unref?.();
+    }
   }
 
   initDefaultRooms() {
-    // Pre-configured room 1: RAP US
     this.createRoom({
       id: 'rap-us-room',
+      code: 'RAPUS',
       name: 'RAP US Classics & Current',
       playlistId: 'rap_us',
-      isDefault: true
+      isDefault: true,
+      isPublic: true
     });
-
-    // Pre-configured room 2: POP 2000
     this.createRoom({
       id: 'pop-2000-room',
+      code: 'POP2K',
       name: 'POP 2000-2010 Hits',
       playlistId: 'pop_2000',
-      isDefault: true
+      isDefault: true,
+      isPublic: true
     });
-
-    // Pre-configured room 3: EMO & ALT
     this.createRoom({
       id: 'emo-alt-room',
+      code: 'EMOALT',
       name: 'EMO & ALT Old to New',
       playlistId: 'emo_alt',
-      isDefault: true
+      isDefault: true,
+      isPublic: true
     });
   }
 
-  /**
-   * Get set of track IDs excluded for a playlist (played in the last 2 games)
-   */
+  touch(room) {
+    room.lastActivityAt = this.now();
+  }
+
   getExcludedTrackIds(playlistId) {
     const history = this.playlistHistories.get(playlistId) || [];
     const excluded = new Set();
     for (const gameSet of history) {
-      for (const id of gameSet) {
-        excluded.add(id);
-      }
+      for (const id of gameSet) excluded.add(id);
     }
     return excluded;
   }
 
-  /**
-   * Get count of tracks that CAN be picked for the next game in this playlist
-   */
-  getAvailableTracksCount(playlistId) {
-    const playlist = PLAYLISTS[playlistId] || PLAYLISTS.rap_us;
-    if (!playlist || !playlist.tracks) return 0;
-    const excluded = this.getExcludedTrackIds(playlistId);
-    const available = playlist.tracks.filter(t => !excluded.has(t.id));
-    return available.length;
+  getPlaylistTracks(playlistId) {
+    return this.registry.getPlaylist(playlistId)?.tracks || [];
   }
 
-  /**
-   * Selects 10 tracks randomly for a playlist, strictly guaranteeing
-   * that NO track from the last 2 games of this playlist is repeated.
-   */
-  selectTracksForGame(playlistId, count = TRACKS_PER_GAME) {
-    const playlist = PLAYLISTS[playlistId] || PLAYLISTS.rap_us;
-    const allTracks = playlist?.tracks || [];
+  getAvailableTracksCount(playlistId) {
+    const tracks = this.getPlaylistTracks(playlistId);
+    const excluded = this.getExcludedTrackIds(playlistId);
+    return tracks.filter(track => !excluded.has(track.id)).length;
+  }
+
+  selectTracksForGame(playlistId, count = TRACKS_PER_GAME, { recordHistory = true } = {}) {
+    const allTracks = this.getPlaylistTracks(playlistId);
     if (allTracks.length === 0) return [];
 
     const excluded = this.getExcludedTrackIds(playlistId);
-    let available = allTracks.filter(t => !excluded.has(t.id));
+    let available = allTracks.filter(track => !excluded.has(track.id));
 
-    // If available tracks are less than needed (e.g. small catalog),
-    // fallback to excluding only the immediate previous game
     if (available.length < count) {
       const history = this.playlistHistories.get(playlistId) || [];
       const lastGameSet = history[history.length - 1] || new Set();
-      available = allTracks.filter(t => !lastGameSet.has(t.id));
-      if (available.length < count) {
-        available = [...allTracks];
-      }
+      available = allTracks.filter(track => !lastGameSet.has(track.id));
+      if (available.length < count) available = [...allTracks];
     }
 
-    const shuffled = shuffle(available);
-    const selected = shuffled.slice(0, Math.min(count, shuffled.length));
-
-    // Update 2-game history for this playlist
+    const selected = shuffle(available).slice(0, Math.min(count, available.length));
+    if (!recordHistory) return selected;
     let history = this.playlistHistories.get(playlistId);
     if (!history) {
       history = [];
       this.playlistHistories.set(playlistId, history);
     }
-    history.push(new Set(selected.map(t => t.id)));
-    if (history.length > 2) {
-      history.shift(); // Keep only the last 2 games
-    }
-
+    history.push(new Set(selected.map(track => track.id)));
+    if (history.length > 2) history.shift();
     return selected;
+  }
+
+  resolveRoom(roomIdOrCode) {
+    if (typeof roomIdOrCode !== 'string') return null;
+    const value = roomIdOrCode.trim();
+    if (!value) return null;
+    if (this.rooms.has(value)) return this.rooms.get(value);
+    const byCode = this.codeToRoomId.get(value.toUpperCase());
+    return byCode ? this.rooms.get(byCode) || null : null;
+  }
+
+  getRoomInfo(roomIdOrCode) {
+    const room = this.resolveRoom(roomIdOrCode);
+    if (!room) {
+      const tombstone = this.expiredRooms.get(String(roomIdOrCode || '').trim());
+      if (tombstone) return { ...tombstone, canJoin: false, isFull: false };
+      return null;
+    }
+    const host = room.hostId ? room.players.get(room.hostId) : null;
+    const playerCount = room.players.size;
+    return {
+      id: room.id,
+      code: room.code,
+      name: room.name,
+      playlistId: room.playlistId,
+      playlistName: room.playlistName,
+      playlistArtworkUrl: room.playlistArtworkUrl,
+      status: room.status,
+      playerCount,
+      connectedPlayers: [...room.players.values()].filter(player => player.connected).length,
+      maxPlayers: this.maxPlayersPerRoom,
+      isFull: playerCount >= this.maxPlayersPerRoom,
+      canJoin: playerCount < this.maxPlayersPerRoom,
+      hasStarted: !['LOBBY', 'ENDED'].includes(room.status),
+      totalRounds: room.trackList.length,
+      isDefault: room.isDefault,
+      hostNickname: host?.nickname || null,
+      players: [...room.players.values()].map(player => ({
+        nickname: player.nickname,
+        avatar: player.avatar,
+        isHost: player.socketId === room.hostId,
+        connected: player.connected
+      }))
+    };
   }
 
   getPublicRooms() {
     const list = [];
-    for (const [id, room] of this.rooms.entries()) {
-      const totalCatalog = PLAYLISTS[room.playlistId]?.tracks?.length || 0;
-      const availableCount = this.getAvailableTracksCount(room.playlistId);
-
+    for (const room of this.rooms.values()) {
+      if (!room.isPublic) continue;
+      const totalCatalog = this.getPlaylistTracks(room.playlistId).length;
       list.push({
         id: room.id,
+        code: room.code,
         name: room.name,
         playlistId: room.playlistId,
-        playlistName: PLAYLISTS[room.playlistId]?.name || 'Mix',
+        playlistName: room.playlistName,
+        playlistArtworkUrl: room.playlistArtworkUrl,
         playerCount: room.players.size,
+        connectedPlayers: [...room.players.values()].filter(player => player.connected).length,
         status: room.status,
         currentRound: room.currentTrackIndex + 1,
         totalRounds: room.trackList.length,
         totalCatalogTracks: totalCatalog,
-        availableTracks: availableCount,
-        isDefault: room.isDefault || false
+        availableTracks: this.getAvailableTracksCount(room.playlistId),
+        isDefault: room.isDefault,
+        maxPlayers: this.maxPlayersPerRoom
       });
     }
     return list;
   }
 
-  createRoom({ id, name, playlistId = 'rap_us', isDefault = false, creatorSocketId = null }) {
-    const playlist = PLAYLISTS[playlistId] || PLAYLISTS.rap_us;
-    const selectedTracks = this.selectTracksForGame(playlistId, TRACKS_PER_GAME);
+  generateRoomIdentity() {
+    let id;
+    do {
+      id = randomFromAlphabet(10);
+    } while (this.rooms.has(id) || this.expiredRooms.has(id));
 
+    let code;
+    do {
+      code = randomFromAlphabet(6);
+    } while (this.codeToRoomId.has(code));
+
+    return { id, code };
+  }
+
+  createRoom({
+    id,
+    code,
+    name,
+    playlistId = 'rap_us',
+    isDefault = false,
+    isPublic = isDefault,
+    creatorSocketId = null,
+    importedOwnerKey = null
+  }) {
+    if (this.rooms.size >= this.maxRooms) {
+      throw new GameError('The server has reached its room limit. Try again in a few minutes.', 'room_limit');
+    }
+    const playlist = this.registry.getPlaylist(playlistId);
+    if (!playlist || !playlist.tracks?.length) {
+      throw new GameError('That playlist is no longer available. Choose another one.', 'playlist_unavailable');
+    }
+
+    const identity = id ? { id, code: code || this.generateRoomIdentity().code } : this.generateRoomIdentity();
+    if (this.rooms.has(identity.id)) {
+      throw new GameError('That room already exists.', 'room_exists');
+    }
+    let roomCode = (identity.code || '').toUpperCase();
+    if (this.codeToRoomId.has(roomCode)) roomCode = this.generateRoomIdentity().code;
+
+    const selectedTracks = this.selectTracksForGame(playlistId, TRACKS_PER_GAME, { recordHistory: false });
     const room = {
-      id: id || `room-${Math.random().toString(36).substring(2, 7)}`,
-      name: name || (id ? id.toUpperCase() : 'New Room'),
+      id: identity.id,
+      code: roomCode,
+      name: sanitizeDisplayText(name, 40) || playlist.name,
       playlistId,
       playlistName: playlist.name,
+      playlistArtworkUrl: playlist.tracks.find(track => track.artworkUrl)?.artworkUrl || null,
       isDefault,
+      isPublic,
+      importedOwnerKey,
       hostId: creatorSocketId,
-      status: 'LOBBY', // 'LOBBY' | 'COUNTDOWN' | 'PLAYING' | 'REVEALING' | 'ENDED'
+      status: 'LOBBY', // LOBBY | COUNTDOWN | PLAYING | REVEALING | ENDED | EXPIRED
       trackList: selectedTracks,
       currentTrackIndex: 0,
       roundStartTime: 0,
       timer: null,
       countdownValue: COUNTDOWN_DURATION,
       roundTimeRemaining: ROUND_DURATION,
-      players: new Map(), // socketId -> Player
-      history: [] // Round history
+      revealRemaining: 0,
+      revealData: null,
+      players: new Map(), // current socketId -> Player
+      history: [],
+      createdAt: this.now(),
+      lastActivityAt: this.now(),
+      emptySince: null,
+      gameNumber: 0
     };
 
     this.rooms.set(room.id, room);
+    this.codeToRoomId.set(room.code, room.id);
     return room;
   }
 
-  joinRoom(roomId, socket, { nickname, avatar }) {
-    let room = this.rooms.get(roomId);
-    if (!room) {
-      room = this.createRoom({ id: roomId, name: `Room ${roomId}`, creatorSocketId: socket.id });
+  findPlayerByToken(room, token) {
+    if (typeof token !== 'string' || token.length < 20) return null;
+    for (const player of room.players.values()) {
+      if (player.token === token) return player;
     }
+    return null;
+  }
 
-    if (socket.roomId === roomId && room.players.has(socket.id)) {
-      socket.emit('room_joined', this.serializeRoomState(room, socket.id));
-      this.syncPhase(room, socket);
-      return room;
-    }
-    if (socket.roomId) this.leaveRoom(socket);
-    if (room.players.size === 0) {
-      room.hostId = socket.id;
-    }
-
-    const player = {
-      id: socket.id,
-      nickname: typeof nickname === 'string' && nickname.trim() ? nickname.trim().slice(0, 20) : `Player-${Math.floor(Math.random() * 900 + 100)}`,
-      avatar: typeof avatar === 'string' ? avatar.slice(0, 20) : 'headphones',
+  makePlayer({ socket, nickname, avatar, room }) {
+    return {
+      id: createPlayerId(),
+      token: createPlayerToken(),
+      socketId: socket.id,
+      nickname: uniqueNickname(room, nickname),
+      avatar: sanitizeAvatar(avatar),
       score: 0,
       streak: 0,
       streakWeakened: false,
-      isHost: room.hostId === socket.id,
+      isHost: room.players.size === 0,
+      connected: true,
+      joinedAt: this.now(),
+      lastSeenAt: this.now(),
+      lastGuessAt: 0,
+      lastChatAt: 0,
+      disconnectTimer: null,
       currentRound: {
         foundArtist: false,
         foundTitle: false,
         roundScore: 0,
-        answeredAt: null
+        answeredAt: null,
+        passed: false
       }
     };
+  }
 
+  attachSocket(room, player, socket) {
+    const oldSocketId = player.socketId;
+    const oldSocket = oldSocketId && this.io?.sockets?.sockets?.get?.(oldSocketId);
+    if (oldSocket && oldSocket.id !== socket.id) {
+      oldSocket.emit?.('session_replaced', { message: 'This player opened the room in another tab.' });
+      oldSocket.leave?.(room.id);
+      delete oldSocket.roomId;
+    }
+
+    if (player.disconnectTimer) {
+      clearTimeout(player.disconnectTimer);
+      player.disconnectTimer = null;
+    }
+    if (oldSocketId && oldSocketId !== socket.id) room.players.delete(oldSocketId);
+
+    player.socketId = socket.id;
+    player.connected = true;
+    player.lastSeenAt = this.now();
     room.players.set(socket.id, player);
-    socket.join(room.id);
-    socket.roomId = room.id;
 
-    // Send complete state to joined player
+    if (room.hostId === oldSocketId || (!room.hostId && player.isHost)) {
+      room.hostId = socket.id;
+    }
+    if (room.players.size > 0) room.emptySince = null;
+
+    socket.join?.(room.id);
+    socket.roomId = room.id;
+    socket.playerId = player.id;
+    socket.playerToken = player.token;
+    return oldSocketId;
+  }
+
+  issueSession(socket, room, player) {
+    socket.emit('session_issued', {
+      roomId: room.id,
+      playerId: player.id,
+      playerToken: player.token
+    });
+  }
+
+  joinRoom(roomIdOrCode, socket, { nickname, avatar, playerToken } = {}) {
+    let room = this.resolveRoom(roomIdOrCode);
+    if (!room) {
+      if (!this.allowImplicitRooms) {
+        throw new GameError('This room has closed. Ask the host for a new invitation link.', 'room_not_found');
+      }
+      room = this.createRoom({
+        id: typeof roomIdOrCode === 'string' ? roomIdOrCode : undefined,
+        name: `Room ${roomIdOrCode}`,
+        creatorSocketId: socket.id
+      });
+    }
+    if (!room || room.status === 'EXPIRED') {
+      throw new GameError('This room has expired. Ask the host for a new invitation link.', 'room_expired');
+    }
+
+    if (socket.roomId && socket.roomId !== room.id) this.leaveRoom(socket);
+    if (room.players.has(socket.id)) {
+      socket.emit('room_joined', this.serializeRoomState(room, socket.id));
+      this.syncPhase(room, socket);
+      return room;
+    }
+
+    const existing = this.findPlayerByToken(room, playerToken);
+    if (existing) {
+      this.attachSocket(room, existing, socket);
+      this.touch(room);
+      socket.emit('room_joined', { ...this.serializeRoomState(room, socket.id), resumed: true });
+      this.syncPhase(room, socket);
+      this.broadcastRoomUpdate(room);
+      this.broadcastRoomsList();
+      return room;
+    }
+
+    if (room.players.size >= this.maxPlayersPerRoom) {
+      throw new GameError('This room is full. Ask the host to make space or start a new room.', 'room_full');
+    }
+
+    const validation = validateNickname(nickname);
+    if (!validation.ok) throw new GameError(validation.error, validation.code);
+
+    const player = this.makePlayer({ socket, nickname: validation.nickname, avatar, room });
+    room.players.set(socket.id, player);
+    room.hostId = room.hostId || socket.id;
+    player.isHost = room.hostId === socket.id;
+    room.emptySince = null;
+
+    socket.join?.(room.id);
+    socket.roomId = room.id;
+    socket.playerId = player.id;
+    socket.playerToken = player.token;
+
+    this.touch(room);
+    this.issueSession(socket, room, player);
     socket.emit('room_joined', this.serializeRoomState(room, socket.id));
     this.syncPhase(room, socket);
 
-    // Notify others via system chat event
-    const joinMsg = {
-      id: 'sys-join-' + Date.now(),
-      type: 'system',
-      systemType: 'join',
-      text: `${player.nickname} joined the room.`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-    this.io.to(room.id).emit('chat_message', joinMsg);
+    this.io.to(room.id).emit('chat_message', this.systemMessage('join', `${player.nickname} joined the room.`));
     this.broadcastRoomUpdate(room);
     this.broadcastRoomsList();
-
     return room;
+  }
+
+  joinByCode(code, socket, payload = {}) {
+    const roomId = this.codeToRoomId.get(String(code || '').trim().toUpperCase());
+    if (!roomId) throw new GameError('No room matches that code. Check it and try again.', 'room_not_found');
+    return this.joinRoom(roomId, socket, payload);
+  }
+
+  /**
+   * Re-attaches a browser to an existing seat. Unlike joinRoom this never
+   * creates a fresh seat, so a stale/expired token cannot silently reset a
+   * player's score or impersonate a new player.
+   */
+  resumeRoom(roomIdOrCode, socket, playerToken) {
+    const room = this.resolveRoom(roomIdOrCode);
+    if (!room) throw new GameError('This room is no longer open.', 'room_not_found');
+    const player = this.findPlayerByToken(room, playerToken);
+    if (!player) throw new GameError('Your seat in this room has expired. Join again to keep playing.', 'session_invalid');
+    if (socket.roomId && socket.roomId !== room.id) this.leaveRoom(socket);
+    this.attachSocket(room, player, socket);
+    this.touch(room);
+    socket.emit('room_joined', { ...this.serializeRoomState(room, socket.id), resumed: true });
+    this.syncPhase(room, socket);
+    this.broadcastRoomUpdate(room);
+    this.broadcastRoomsList();
+    return room;
+  }
+
+  systemMessage(systemType, text, extra = {}) {
+    return {
+      id: `sys-${systemType}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      type: 'system',
+      systemType,
+      text,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      ...extra
+    };
   }
 
   leaveRoom(socket) {
     const roomId = socket.roomId;
     if (!roomId) return;
-
     const room = this.rooms.get(roomId);
-    if (!room) return;
-
-    const player = room.players.get(socket.id);
-    room.players.delete(socket.id);
-    socket.leave(room.id);
+    const player = room?.players.get(socket.id);
+    socket.leave?.(roomId);
     delete socket.roomId;
+    delete socket.playerId;
+    delete socket.playerToken;
+    if (!room || !player) return;
 
-    if (player) {
-      const leaveMsg = {
-        id: 'sys-leave-' + Date.now(),
-        type: 'system',
-        systemType: 'leave',
-        text: `${player.nickname} left the room.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      };
-      this.io.to(room.id).emit('chat_message', leaveMsg);
-    }
+    this.removePlayer(room, player, { announce: true, reason: 'leave' });
+  }
 
-    if (room.hostId === socket.id && room.players.size > 0) {
-      const nextHostId = room.players.keys().next().value;
-      room.hostId = nextHostId;
-      const nextHost = room.players.get(nextHostId);
-      if (nextHost) nextHost.isHost = true;
-      this.io.to(room.id).emit('chat_message', {
-        id: 'sys-host-' + Date.now(),
-        type: 'system',
-        systemType: 'host',
-        text: `${nextHost?.nickname} is now the host.`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      });
-    }
+  handleDisconnect(socket) {
+    const roomId = socket.roomId;
+    if (!roomId) return;
+    const room = this.rooms.get(roomId);
+    const player = room?.players.get(socket.id);
+    delete socket.roomId;
+    delete socket.playerId;
+    delete socket.playerToken;
+    if (!room || !player) return;
 
-    if (room.players.size === 0 && !room.isDefault) {
-      this.clearRoomTimers(room);
-      this.rooms.delete(room.id);
-    } else if (room.players.size === 0 && room.isDefault) {
-      this.resetRoom(room);
-    } else {
-      if (room.status === 'PLAYING') {
-        this.checkAllPlayersFinished(room);
+    player.connected = false;
+    player.lastSeenAt = this.now();
+    this.touch(room);
+    if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+    player.disconnectTimer = setTimeout(() => {
+      player.disconnectTimer = null;
+      if (!player.connected && room.players.get(player.socketId) === player) {
+        this.removePlayer(room, player, { announce: true, reason: 'disconnect' });
       }
+    }, this.reconnectGraceMs);
+    player.disconnectTimer?.unref?.();
+
+    if (![...room.players.values()].some(candidate => candidate.connected)) {
+      room.emptySince = this.now();
+    }
+    this.checkAllPlayersFinished(room);
+    this.broadcastRoomUpdate(room);
+    this.broadcastRoomsList();
+  }
+
+  removePlayer(room, player, { announce = true, reason = 'leave' } = {}) {
+    if (player.disconnectTimer) {
+      clearTimeout(player.disconnectTimer);
+      player.disconnectTimer = null;
+    }
+    room.players.delete(player.socketId);
+    this.touch(room);
+
+    if (announce && reason === 'leave') {
+      this.io.to(room.id).emit('chat_message', this.systemMessage('leave', `${player.nickname} left the room.`));
+    }
+
+    if (room.players.size === 0) {
+      if (room.isDefault) {
+        this.resetRoom(room);
+      } else {
+        this.deleteRoom(room, 'empty');
+      }
+    } else {
+      if (room.hostId === player.socketId || !room.players.has(room.hostId)) {
+        this.transferHost(room);
+      }
+      if (room.status === 'PLAYING') this.checkAllPlayersFinished(room);
       this.broadcastRoomUpdate(room);
     }
-
     this.broadcastRoomsList();
+  }
+
+  transferHost(room) {
+    const candidates = [...room.players.values()];
+    const nextHost = candidates.find(player => player.connected) || candidates[0];
+    if (!nextHost) {
+      room.hostId = null;
+      return null;
+    }
+    room.hostId = nextHost.socketId;
+    for (const player of room.players.values()) player.isHost = player === nextHost;
+    this.io.to(room.id).emit('chat_message', this.systemMessage('host', `${nextHost.nickname} is now the host.`));
+    return nextHost;
   }
 
   startGame(roomId, socketId) {
     const room = this.rooms.get(roomId);
     if (!room) return { error: 'Room not found' };
-
     if (!room.players.has(socketId) || room.hostId !== socketId) {
       return { error: 'Only the host can start the game.' };
     }
-
     if (!['LOBBY', 'ENDED'].includes(room.status)) {
       return { error: 'Game is already in progress.' };
     }
+    if (room.players.size === 0) return { error: 'Wait for at least one player.' };
 
-    // Reset scores & pick 10 tracks excluding the last 2 games of this playlist
+    const playlistTracks = this.getPlaylistTracks(room.playlistId);
+    if (playlistTracks.length === 0) return { error: 'This playlist has no playable tracks.' };
+
     room.currentTrackIndex = 0;
     room.history = [];
+    room.gameNumber++;
     room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME);
+    if (room.trackList.length === 0) return { error: 'This playlist has no playable tracks.' };
+
     for (const player of room.players.values()) {
       player.score = 0;
       player.streak = 0;
       player.streakWeakened = false;
-      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null };
+      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null, passed: false };
     }
 
+    this.touch(room);
     this.startCountdown(room);
     this.broadcastRoomsList();
     return { success: true };
@@ -324,7 +636,7 @@ export class GameManager {
     room.countdownValue = COUNTDOWN_DURATION;
 
     for (const player of room.players.values()) {
-      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null };
+      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null, passed: false };
     }
 
     this.io.to(room.id).emit('countdown_started', {
@@ -356,10 +668,11 @@ export class GameManager {
     for (const player of room.players.values()) {
       player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null, passed: false };
     }
-    room.roundStartTime = Date.now();
+    room.roundStartTime = this.now();
     room.roundTimeRemaining = ROUND_DURATION;
+    this.touch(room);
 
-    // Send the audio and deliberately obscured visual cue, but never artist/title.
+    // Never send artist/title before the reveal phase.
     this.io.to(room.id).emit('round_started', {
       roundIndex: room.currentTrackIndex + 1,
       totalRounds: room.trackList.length,
@@ -368,7 +681,8 @@ export class GameManager {
       duration: ROUND_DURATION,
       remaining: ROUND_DURATION,
       startedAt: room.roundStartTime,
-      playlistName: room.playlistName
+      playlistName: room.playlistName,
+      roomCode: room.code
     });
     this.broadcastRoomUpdate(room);
     this.broadcastRoomsList();
@@ -380,26 +694,25 @@ export class GameManager {
       if (room.roundTimeRemaining === 3) {
         this.io.to(room.id).emit('last_chance_cue', createLastChanceCue(track));
       }
-
-      if (room.roundTimeRemaining <= 0) {
-        this.endRound(room, 'timeout');
-      }
+      if (room.roundTimeRemaining <= 0) this.endRound(room, 'timeout');
     });
   }
 
   handleGuess(roomId, socketId, guessText) {
     const room = this.rooms.get(roomId);
     if (!room || room.status !== 'PLAYING') return;
-
     const player = room.players.get(socketId);
-    if (!player) return;
+    if (!player || !player.connected) return;
+    if (typeof guessText !== 'string') return;
+
+    const now = this.now();
+    // Provider-level rate limiting lives in the socket gateway. The engine only
+    // needs to reject duplicate scoreable submissions through the round flags.
+    player.lastGuessAt = now;
 
     const track = room.trackList[room.currentTrackIndex];
     if (!track) return;
-
-    if (player.currentRound.passed || (player.currentRound.foundArtist && player.currentRound.foundTitle)) {
-      return;
-    }
+    if (player.currentRound.passed || (player.currentRound.foundArtist && player.currentRound.foundTitle)) return;
 
     const evalResult = evaluateSubmission(guessText, track, {
       artist: player.currentRound.foundArtist,
@@ -414,38 +727,33 @@ export class GameManager {
       return;
     }
 
-    const now = Date.now();
     const elapsedSec = Math.min(ROUND_DURATION, (now - room.roundStartTime) / 1000);
     const remainingSec = Math.max(0, ROUND_DURATION - elapsedSec);
-
     let pointsAwarded = 0;
     const unlockedTypes = [];
 
     if (evalResult.foundArtist && !player.currentRound.foundArtist) {
       player.currentRound.foundArtist = true;
-      const pts = Math.round(300 + remainingSec * 15);
-      pointsAwarded += pts;
+      pointsAwarded += Math.round(300 + remainingSec * 15);
       unlockedTypes.push('artist');
     }
-
     if (evalResult.foundTitle && !player.currentRound.foundTitle) {
       player.currentRound.foundTitle = true;
-      const pts = Math.round(400 + remainingSec * 20);
-      pointsAwarded += pts;
+      pointsAwarded += Math.round(400 + remainingSec * 20);
       unlockedTypes.push('title');
     }
 
     const bothComplete = player.currentRound.foundArtist && player.currentRound.foundTitle;
     if (bothComplete && !player.currentRound.bothBonusGiven) {
       player.currentRound.bothBonusGiven = true;
-      pointsAwarded += 250; // Bonus combo
+      pointsAwarded += 250;
     }
 
     player.score += pointsAwarded;
     player.currentRound.roundScore += pointsAwarded;
     player.currentRound.answeredAt = now;
+    this.touch(room);
 
-    // Private feedback to the guesser
     this.io.to(socketId).emit('guess_feedback', {
       correct: true,
       foundArtist: player.currentRound.foundArtist,
@@ -454,84 +762,67 @@ export class GameManager {
       pointsAwarded,
       unlockedTypes,
       totalScore: player.score,
-      message: bothComplete 
-        ? `Perfect! Found both (+${pointsAwarded} pts)` 
+      message: bothComplete
+        ? `Perfect! Found both (+${pointsAwarded} pts)`
         : `${unlockedTypes.join(' & ')} found! (+${pointsAwarded} pts)`
     });
 
-    // Public solve alert injected into chat feed without spoilers
-    const solveType = bothComplete && evalResult.foundBoth 
-      ? 'both' 
+    const solveType = bothComplete && evalResult.foundBoth
+      ? 'both'
       : (unlockedTypes.includes('artist') ? 'artist' : 'title');
-
-    const solveLabel = solveType === 'both' 
-      ? 'both Artist & Title' 
+    const solveLabel = solveType === 'both'
+      ? 'both Artist & Title'
       : (solveType === 'artist' ? 'the Artist' : 'the Title');
 
-    const chatAlert = {
-      id: 'sys-solve-' + Date.now() + '-' + Math.random().toString(36).substring(2, 5),
-      type: 'system',
-      systemType: 'solve',
-      playerId: socketId,
+    this.io.to(room.id).emit('chat_message', this.systemMessage('solve', `${player.nickname} found ${solveLabel}!`, {
+      playerId: player.id,
       nickname: player.nickname,
       avatar: player.avatar,
-      solveType,
-      text: `${player.nickname} found ${solveLabel}!`,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
-    this.io.to(room.id).emit('chat_message', chatAlert);
+      solveType
+    }));
     this.io.to(room.id).emit('player_solved', {
-      playerId: socketId,
+      playerId: player.id,
       nickname: player.nickname,
       avatar: player.avatar,
       solveType,
       bothComplete,
       leaderboard: this.getLeaderboard(room)
     });
-
-    // Update leaderboard in real time
-    this.io.to(room.id).emit('leaderboard_update', {
-      leaderboard: this.getLeaderboard(room)
-    });
-
+    this.io.to(room.id).emit('leaderboard_update', { leaderboard: this.getLeaderboard(room) });
     this.checkAllPlayersFinished(room);
   }
 
   handlePlayerChat(roomId, socketId, messageText) {
     const room = this.rooms.get(roomId);
     if (!room) return;
-
     const player = room.players.get(socketId);
-    if (!player) return;
+    if (!player || !player.connected) return;
+    const now = this.now();
+    if (now - (player.lastChatAt || 0) < 750) return;
+    const text = sanitizeDisplayText(String(messageText || ''), 120);
+    if (!text) return;
+    player.lastChatAt = now;
+    this.touch(room);
 
-    const trimmed = (messageText || '').trim();
-    if (!trimmed) return;
-
-    const chatMsg = {
+    this.io.to(room.id).emit('chat_message', {
       id: 'msg-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6),
       type: 'user',
-      playerId: socketId,
+      playerId: player.id,
       nickname: player.nickname,
       avatar: player.avatar,
-      text: trimmed,
+      text,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    };
-
-    this.io.to(room.id).emit('chat_message', chatMsg);
+    });
   }
 
   checkAllPlayersFinished(room) {
     if (room.status !== 'PLAYING' || room.players.size === 0) return;
+    const activePlayers = [...room.players.values()].filter(player => player.connected);
+    if (activePlayers.length === 0) return;
 
-    let allFinished = true;
-    for (const player of room.players.values()) {
-      if (!player.currentRound.passed && (!player.currentRound.foundArtist || !player.currentRound.foundTitle)) {
-        allFinished = false;
-        break;
-      }
-    }
-
+    const allFinished = activePlayers.every(player =>
+      player.currentRound.passed || (player.currentRound.foundArtist && player.currentRound.foundTitle)
+    );
     if (allFinished) {
       this.clearRoomTimers(room);
       this.endRound(room, 'all_found');
@@ -542,46 +833,31 @@ export class GameManager {
     if (room.status !== 'PLAYING') return;
     this.clearRoomTimers(room);
     room.status = 'REVEALING';
-
     const track = room.trackList[room.currentTrackIndex];
 
-    // Evaluate streaks for each player at the end of the round
     for (const player of room.players.values()) {
       const foundArtist = player.currentRound.foundArtist;
       const foundTitle = player.currentRound.foundTitle;
-
       if (foundArtist && foundTitle) {
-        // Player got BOTH answers: streak increases, flame is restored/strengthened
         player.streak = (player.streak || 0) + 1;
         player.streakWeakened = false;
-
-        // Announce milestone streaks (e.g. 2, 3, 5, etc.) in chat
         if (player.streak >= 2) {
-          this.io.to(room.id).emit('chat_message', {
-            id: 'sys-streak-' + Date.now() + '-' + player.id,
-            type: 'system',
-            systemType: 'streak',
+          this.io.to(room.id).emit('chat_message', this.systemMessage('streak', `${player.nickname} is on a ${player.streak}x streak!`, {
             nickname: player.nickname,
-            streak: player.streak,
-            text: `${player.nickname} is on a ${player.streak}x streak!`,
-            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          });
+            streak: player.streak
+          }));
         }
       } else if (foundArtist || foundTitle) {
-        // Player only found ONE of the two
         if (player.streakWeakened) {
-          // Flame was already weakened -> extinguished! Streak lost
           player.streak = 0;
           player.streakWeakened = false;
         } else if (player.streak > 0) {
-          // First round with partial answer -> flame weakens for one round
           player.streakWeakened = true;
         } else {
           player.streak = 0;
           player.streakWeakened = false;
         }
       } else {
-        // Player didn't answer or found nothing -> immediately extinguished, direct loss
         player.streak = 0;
         player.streakWeakened = false;
       }
@@ -597,7 +873,7 @@ export class GameManager {
         artworkUrl: track.artworkUrl,
         year: track.year
       },
-      reason, // 'timeout' or 'all_found'
+      reason,
       leaderboard: this.getLeaderboard(room),
       duration: REVEAL_DURATION
     };
@@ -606,10 +882,10 @@ export class GameManager {
       round: room.currentTrackIndex + 1,
       track: { title: track.title, artist: track.artist, artworkUrl: track.artworkUrl }
     });
-
-    this.io.to(room.id).emit('round_ended', revealData);
     room.revealData = revealData;
     room.revealRemaining = REVEAL_DURATION;
+    this.touch(room);
+    this.io.to(room.id).emit('round_ended', revealData);
     this.broadcastRoomsList();
 
     let revealRemaining = REVEAL_DURATION;
@@ -631,15 +907,13 @@ export class GameManager {
   endGame(room) {
     this.clearRoomTimers(room);
     room.status = 'ENDED';
-
-    const finalLeaderboard = this.getLeaderboard(room);
-
+    room.endedAt = this.now();
+    this.touch(room);
     this.io.to(room.id).emit('game_ended', {
-      leaderboard: finalLeaderboard,
+      leaderboard: this.getLeaderboard(room),
       totalRounds: room.trackList.length,
       history: room.history
     });
-
     this.broadcastRoomsList();
   }
 
@@ -648,6 +922,7 @@ export class GameManager {
     const player = room?.players.get(socketId);
     if (!player || room.status !== 'PLAYING') return;
     player.currentRound.passed = true;
+    this.touch(room);
     this.broadcastRoomUpdate(room);
     this.checkAllPlayersFinished(room);
   }
@@ -658,25 +933,48 @@ export class GameManager {
     if (room.currentTrackIndex + 1 < room.trackList.length) {
       room.currentTrackIndex++;
       this.startPlayingRound(room);
-    } else this.endGame(room);
+    } else {
+      this.endGame(room);
+    }
   }
 
   syncPhase(room, socket) {
     if (room.status === 'COUNTDOWN') {
-      socket.emit('countdown_started', { countdown: room.countdownValue });
+      socket.emit('countdown_started', {
+        countdown: room.countdownValue,
+        currentRound: room.currentTrackIndex + 1,
+        totalRounds: room.trackList.length,
+        roomState: this.serializeRoomState(room, socket.id)
+      });
     } else if (room.status === 'PLAYING') {
+      const track = room.trackList[room.currentTrackIndex];
+      if (!track) return;
       socket.emit('round_started', {
-        roundIndex: room.currentTrackIndex + 1, totalRounds: room.trackList.length,
-        previewUrl: room.trackList[room.currentTrackIndex].previewUrl,
-        artworkUrl: room.trackList[room.currentTrackIndex].artworkUrl,
-        duration: ROUND_DURATION, remaining: room.roundTimeRemaining,
-        startedAt: room.roundStartTime, playlistName: room.playlistName,
-        cue: room.roundTimeRemaining <= 3 ? createLastChanceCue(room.trackList[room.currentTrackIndex]) : null
+        roundIndex: room.currentTrackIndex + 1,
+        totalRounds: room.trackList.length,
+        previewUrl: track.previewUrl,
+        artworkUrl: track.artworkUrl,
+        duration: ROUND_DURATION,
+        remaining: room.roundTimeRemaining,
+        startedAt: room.roundStartTime,
+        playlistName: room.playlistName,
+        roomCode: room.code,
+        cue: room.roundTimeRemaining <= 3 ? createLastChanceCue(track) : null,
+        syncId: `${room.id}-${room.currentTrackIndex}-${this.now()}`,
+        myState: this.serializeRoomState(room, socket.id).myState
       });
     } else if (room.status === 'REVEALING') {
-      socket.emit('round_ended', { ...room.revealData, duration: room.revealRemaining, leaderboard: this.getLeaderboard(room) });
+      socket.emit('round_ended', {
+        ...room.revealData,
+        duration: room.revealRemaining,
+        leaderboard: this.getLeaderboard(room)
+      });
     } else if (room.status === 'ENDED') {
-      socket.emit('game_ended', { leaderboard: this.getLeaderboard(room), totalRounds: room.trackList.length, history: room.history });
+      socket.emit('game_ended', {
+        leaderboard: this.getLeaderboard(room),
+        totalRounds: room.trackList.length,
+        history: room.history
+      });
     }
   }
 
@@ -684,66 +982,78 @@ export class GameManager {
     this.clearRoomTimers(room);
     room.status = 'LOBBY';
     room.currentTrackIndex = 0;
-    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME);
+    room.hostId = null;
+    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME, { recordHistory: false });
     room.history = [];
+    room.revealData = null;
+    room.revealRemaining = 0;
+    room.emptySince = null;
     for (const player of room.players.values()) {
       player.score = 0;
       player.streak = 0;
       player.streakWeakened = false;
-      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null };
+      player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null, passed: false };
     }
     this.broadcastRoomUpdate(room);
   }
 
   getLeaderboard(room) {
-    const list = Array.from(room.players.values()).map(p => ({
-      id: p.id,
-      nickname: p.nickname,
-      avatar: p.avatar,
-      score: p.score,
-      streak: p.streak || 0,
-      streakWeakened: p.streakWeakened || false,
-      isHost: p.isHost,
-      foundArtist: p.currentRound.foundArtist,
-      foundTitle: p.currentRound.foundTitle,
-      roundScore: p.currentRound.roundScore,
-      passed: !!p.currentRound.passed
-    }));
-
-    return list.sort((a, b) => b.score - a.score);
+    return Array.from(room.players.values())
+      .map(player => ({
+        id: player.id,
+        nickname: player.nickname,
+        avatar: player.avatar,
+        score: player.score,
+        streak: player.streak || 0,
+        streakWeakened: player.streakWeakened || false,
+        isHost: player.socketId === room.hostId,
+        connected: player.connected,
+        foundArtist: player.currentRound.foundArtist,
+        foundTitle: player.currentRound.foundTitle,
+        roundScore: player.currentRound.roundScore,
+        passed: !!player.currentRound.passed
+      }))
+      .sort((a, b) => b.score - a.score);
   }
 
   serializeRoomState(room, requestSocketId = null) {
     const myPlayer = requestSocketId ? room.players.get(requestSocketId) : null;
-    const totalCatalog = PLAYLISTS[room.playlistId]?.tracks?.length || 0;
-    const availableCount = this.getAvailableTracksCount(room.playlistId);
-
+    const host = room.hostId ? room.players.get(room.hostId) : null;
     return {
       id: room.id,
+      code: room.code,
       name: room.name,
       playlistId: room.playlistId,
       playlistName: room.playlistName,
+      playlistArtworkUrl: room.playlistArtworkUrl,
       status: room.status,
       hostId: room.hostId,
+      hostPlayerId: host?.id || null,
+      hostNickname: host?.nickname || null,
       isHost: room.hostId === requestSocketId,
+      isDefault: room.isDefault,
+      isPublic: room.isPublic,
+      maxPlayers: this.maxPlayersPerRoom,
       currentTrackIndex: room.currentTrackIndex,
       totalTracks: room.trackList.length,
-      totalCatalogTracks: totalCatalog,
-      availableTracks: availableCount,
+      totalCatalogTracks: this.getPlaylistTracks(room.playlistId).length,
+      availableTracks: this.getAvailableTracksCount(room.playlistId),
       countdownValue: room.countdownValue,
       roundTimeRemaining: room.roundTimeRemaining,
-      players: Array.from(room.players.values()).map(p => ({
-        id: p.id,
-        nickname: p.nickname,
-        avatar: p.avatar,
-        score: p.score,
-        streak: p.streak || 0,
-        streakWeakened: p.streakWeakened || false,
-        isHost: p.id === room.hostId,
-        foundArtist: p.currentRound.foundArtist,
-        foundTitle: p.currentRound.foundTitle
+      players: Array.from(room.players.values()).map(player => ({
+        id: player.id,
+        nickname: player.nickname,
+        avatar: player.avatar,
+        score: player.score,
+        streak: player.streak || 0,
+        streakWeakened: player.streakWeakened || false,
+        isHost: player.socketId === room.hostId,
+        connected: player.connected,
+        foundArtist: player.currentRound.foundArtist,
+        foundTitle: player.currentRound.foundTitle
       })),
       leaderboard: this.getLeaderboard(room),
+      myPlayerId: myPlayer?.id || null,
       myState: myPlayer ? {
         foundArtist: myPlayer.currentRound.foundArtist,
         foundTitle: myPlayer.currentRound.foundTitle,
@@ -752,7 +1062,8 @@ export class GameManager {
         streakWeakened: myPlayer.streakWeakened || false,
         roundScore: myPlayer.currentRound.roundScore,
         passed: !!myPlayer.currentRound.passed
-      } : null
+      } : null,
+      createdAt: room.createdAt
     };
   }
 
@@ -762,8 +1073,10 @@ export class GameManager {
       room.timer = null;
       tick();
       if (room.status === phase) room.timer = setTimeout(run, 1000);
+      room.timer?.unref?.();
     };
     room.timer = setTimeout(run, 1000);
+    room.timer?.unref?.();
   }
 
   clearRoomTimers(room) {
@@ -774,12 +1087,92 @@ export class GameManager {
   }
 
   broadcastRoomUpdate(room) {
-    for (const [socketId] of room.players.entries()) {
+    for (const socketId of room.players.keys()) {
       this.io.to(socketId).emit('room_update', this.serializeRoomState(room, socketId));
     }
   }
 
   broadcastRoomsList() {
     this.io.emit('rooms_list', this.getPublicRooms());
+  }
+
+  deleteRoom(room, reason = 'deleted') {
+    this.clearRoomTimers(room);
+    for (const player of room.players.values()) {
+      if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+      const socket = this.io?.sockets?.sockets?.get?.(player.socketId);
+      socket?.leave?.(room.id);
+    }
+    this.rooms.delete(room.id);
+    this.codeToRoomId.delete(room.code);
+    if (!this.isPlaylistInUse(room.playlistId)) {
+      this.playlistHistories.delete(room.playlistId);
+    }
+    this.broadcastRoomsList();
+  }
+
+  expireRoom(room, reason = 'expired') {
+    if (!this.rooms.has(room.id)) return;
+    const tombstone = {
+      id: room.id,
+      code: room.code,
+      name: room.name,
+      playlistName: room.playlistName,
+      status: 'EXPIRED',
+      reason,
+      expiredAt: this.now(),
+      playerCount: 0,
+      maxPlayers: this.maxPlayersPerRoom,
+      isDefault: room.isDefault
+    };
+    this.io.to(room.id).emit('room_closed', {
+      roomId: room.id,
+      reason,
+      message: reason === 'inactive'
+        ? 'This room was closed after a period of inactivity.'
+        : 'This room has expired. Ask the host for a new invitation link.'
+    });
+    this.deleteRoom(room, reason);
+    this.expiredRooms.set(tombstone.id, tombstone);
+  }
+
+  isPlaylistInUse(playlistId) {
+    for (const room of this.rooms.values()) {
+      if (room.playlistId === playlistId) return true;
+    }
+    return false;
+  }
+
+  cleanup() {
+    const now = this.now();
+    this.registry.cleanup();
+
+    for (const room of [...this.rooms.values()]) {
+      if (room.isDefault) continue;
+      const hasConnected = [...room.players.values()].some(player => player.connected);
+      const emptySince = room.emptySince ?? (hasConnected ? null : room.lastActivityAt);
+      if (!hasConnected && emptySince && now - emptySince >= this.emptyRoomTtlMs) {
+        this.expireRoom(room, 'inactive');
+      } else if (now - room.lastActivityAt >= this.roomTtlMs) {
+        this.expireRoom(room, 'expired');
+      }
+    }
+
+    for (const [id, tombstone] of this.expiredRooms.entries()) {
+      if (now - tombstone.expiredAt > TOMBSTONE_TTL_MS) this.expiredRooms.delete(id);
+    }
+  }
+
+  stop() {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = null;
+    }
+    for (const room of this.rooms.values()) {
+      this.clearRoomTimers(room);
+      for (const player of room.players.values()) {
+        if (player.disconnectTimer) clearTimeout(player.disconnectTimer);
+      }
+    }
   }
 }
