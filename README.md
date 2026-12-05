@@ -1,136 +1,406 @@
-# 🎵 Blindtest Live — Real-Time Multiplayer Music Game
+# Blindtest Live
 
-A modern real-time multiplayer music blindtest web application powered by WebSockets, typo-tolerant fuzzy matching (Levenshtein distance), and a sleek charcoal dark theme (`#0d0d10`) with purple/mauve accents.
+A real-time multiplayer music quiz. Everyone in a room hears the same
+30-second clip at the same time, types the artist and the title, and races for
+points. Built with Node.js, Socket.io, React and Vite.
 
----
+- **Three built-in playlists** — Rap US, 2000s Pop, Emo & Alt — with 250 tracks each.
+- **Temporary private rooms** with unpredictable invitation links and short codes.
+- **Guest identity only** — a nickname is enough; there are no accounts.
+- **Custom track lists** — paste `Artist - Title` lines or a CSV, and the server
+  validates every track against licensed 30-second previews.
+- **10 rounds per game** (or all playable tracks for a short custom list), 30 seconds each, with a 4-second reveal.
+- **Typo-tolerant answers** using Levenshtein distance.
+- **Artist and title score separately**, with a combo bonus for finding both.
+- **Spoiler-free by design**: clients never receive the answer key before the reveal.
 
-## 📸 Screenshots
+## What changed in this version
 
-| Lobby & Room Selection | Active Gameplay & Live Guesses |
-| :---: | :---: |
-| ![Lobby](docs/screenshots/lobby.png) | ![Gameplay](docs/screenshots/gameplay.png) |
+The game engine is unchanged in spirit but now supports multiple independent
+rooms and playlist snapshots. The main additions are:
 
-<p align="center">
-  <b>Track Reveal & Leaderboard</b><br/>
-  <img src="docs/screenshots/reveal.png" alt="Reveal Card" width="700"/>
-</p>
+| Area | Change |
+| --- | --- |
+| Identity | Opaque player ids with per-seat resume tokens; remembered nickname/avatar; duplicate names auto-suffixed |
+| Rooms | Private rooms are unlisted by default, have unpredictable ids, a short code, a host and their own timers/scores |
+| Invitations | `/room/<id>` links work on direct navigation and refresh; the room page shows status before asking for a nickname |
+| Custom playlists | Generic track-list/CSV import with preview validation, deduplication and an import summary |
+| Reliability | Seats survive temporary disconnects, hosts transfer after a grace period, inactive rooms expire, timers are cleaned up |
+| Security | Server-authoritative actions, resume-token identity, bounded payloads, allow-listed audio hosts, rate limits |
 
----
+## Guest identity
 
-## ⚡ Key Features
+There is no registration, password, email or permanent profile.
 
-1. **Real-Time Multiplayer (Socket.io):**
-   - Ready-to-play rooms (**RAP US**, **POP 2000-2010**, and **EMO & ALT**) plus custom room creation.
-   - Instant player, score, and leaderboard synchronization.
-   - Live activity chat feed highlighting guesses without spoiling titles or artists to other players.
+1. A visitor enters a nickname (and optionally picks an avatar).
+2. The server issues an opaque `playerId` and a random resume token for that
+   room seat. The token is stored only in the player's browser.
+3. Nicknames are 1–20 characters. Control characters and angle brackets are
+   stripped; a duplicate name in the same room becomes `Alex (2)` automatically.
+4. If the connection drops, the seat, score and host role are held for
+   `RECONNECT_GRACE_MS` (60 seconds by default). Reconnecting in the same tab
+   or after a refresh uses the resume token.
+5. Changing the nickname in the lobby affects the next game. It does not
+   silently rename a seat that is already in a room.
 
-2. **Streamlined & Automated Game Loop:**
-   - **Single 2-second warm-up** at the beginning of the match (no annoying blockers between tracks).
-   - **30-second listening rounds** with verified official audio previews.
-   - **Fuzzy Validation (Levenshtein Distance):**
-     - Tolerates small typos (e.g. *"Brithney Spears"* ➔ *Britney Spears*, *"Kendrik Lamar"* ➔ *Kendrick Lamar*, *"Tupac"* ➔ *2Pac*).
-     - Independent matching for Artist, Title, or both in a single submission (*"Artist - Title"*).
-     - Combo bonus awarded when both Artist and Title are resolved.
-     - Time-decay scoring giving more points to fastest answers.
-   - **Fast 4-second Reveal:** Album cover, title, artist, year; immediate progression to next track (hosts can skip ahead).
-   - **Skip Option:** "I don't know" preserves already scored points. Rounds finish early if all active players have guessed or skipped.
-   - **Smart Anti-Repetition:** 2-game rotation lockout per playlist so you never hear the same tracks in consecutive matches.
+A resume token is never broadcast, never written to logs, and never included in
+room state. A stale token is rejected instead of being allowed to impersonate a
+new seat.
 
-3. **Robust Audio & Autoplay Handling:**
-   - Seamless handling of browser autoplay policies with an instant unlock prompt if blocked.
-   - Volume slider and mute toggle.
-   - Live responsive audio equalizer visualization.
+## Temporary rooms and invitations
 
----
+Public rooms (`RAP US`, `POP 2000`, `EMO & ALT`) are always available and are
+listed on the lobby. A host can also create a temporary private room:
 
-## 🚀 Quick Start
+- The room id is 10 characters of cryptographic randomness (~50 bits) and is
+  used in the invitation URL: `https://blindtest.c-mo.fr/room/DXEEW2XXLD`.
+- The short code is 6 characters for verbal sharing. It is a convenience, not a
+  security credential; code attempts are rate-limited.
+- Private rooms are unlisted. `GET /api/rooms` returns only the three public
+  rooms.
+- The invitation page resolves the room over HTTP before asking for a nickname.
+  It handles missing, expired, full, already-started and finished rooms.
+- Joining requires no Spotify or other provider authorization.
 
-### 1. Install All Dependencies
-From the repository root:
+### Late joining and refresh
+
+- Joining during `LOBBY` or `COUNTDOWN` starts the player at zero points.
+- Joining during `PLAYING` or `REVEALING` synchronizes the current clip, the
+  remaining time, the player list and the scoreboard. The late player starts at
+  zero points and can answer from that moment.
+- Joining an `ENDED` room is allowed so the group can replay; the host can start
+  another game.
+- A browser refresh at `/room/<id>` attempts a resume first. If the seat
+  expired, the invitation page is shown again with a clear message.
+
+The SPA uses the History API. `client/vite.config.js` relies on Vite's SPA
+fallback in development, and `vercel.json` rewrites every path to `index.html`
+in production. Any other static host must do the same (see Deployment).
+
+### Lifecycle and expiry
+
+Room states are `LOBBY → COUNTDOWN → PLAYING → REVEALING → ENDED`, plus
+`EXPIRED`. A room can be replayed from `ENDED`.
+
+Defaults, all configurable:
+
+| Setting | Default | Behaviour |
+| --- | --- | --- |
+| `RECONNECT_GRACE_MS` | 60 s | A disconnected player keeps their seat/score; then the seat is released and host ownership transfers |
+| `EMPTY_ROOM_TTL_MS` | 10 min | A private room with nobody connected is closed |
+| `ROOM_TTL_MS` | 6 h | A private room is closed even if active |
+| `ROOM_CLEANUP_INTERVAL_MS` | 30 s | Sweeper cadence |
+
+When a room expires, connected sockets receive `room_closed`, timers and
+listeners are cleared, and a short-lived tombstone lets the invitation page say
+“this room has expired” instead of showing a generic 404.
+
+**Storage:** rooms are in memory. They do **not** survive a server restart, and a
+multi-instance deployment behind a round-robin load balancer would split rooms
+across processes. The current deployment target is one long-running Node
+process. A restart or a multi-instance setup would require a shared store and
+sticky WebSocket sessions; that infrastructure is intentionally not introduced
+here.
+
+## Playlists
+
+### Built-in catalogs
+
+`server/src/data/playlists.js` contains three curated catalogs of 250 tracks.
+Each track has a title, artist, year, artwork, an Apple 30-second preview URL and
+answer aliases. Preview URLs are external and can expire; run
+`npm run check:urls --prefix server` to check them.
+
+### Custom track lists
+
+Choose **Create a game → Your playlist**. Supported input:
+
+- One `Artist - Title` pair per line.
+- Tab or `|` separated columns.
+- CSV with a header containing `Track Name`/`Title` and `Artist Name(s)`/
+  `Artist`; optional `Album Name`, `Album Release Date`/`Year` and `ISRC`.
+- Headerless two-column CSV, interpreted as `Artist,Title`.
+
+The server parses, sanitizes and deduplicates the list, then resolves each
+candidate against Apple's public iTunes Search API (the same licensed preview
+source as the built-in catalogs). A track is only playable when the provider
+returns an allowed HTTPS preview URL from the Apple preview CDN.
+
+The import summary shows discovered, playable, unavailable and duplicate
+counts. A game needs at least **5** playable tracks; an import is rejected with
+a clear summary if fewer survive. Lists are capped at **100** entries by default
+(`MAX_IMPORT_TRACKS`).
+
+The validated playlist becomes an immutable, room-scoped snapshot. Gameplay
+never calls the provider again: no repeated fetches, no rate-limit surprises in
+the middle of a round. Snapshots expire after six hours and are bound to the
+importing browser session for room creation.
+
+### Why there is no Spotify import
+
+**Spotify is not integrated, on purpose.** The Spotify Developer Policy
+(effective 15 May 2025) prohibits games, including trivia quizzes:
+
+> III.2 — Do not create a game, including trivia quizzes.
+
+That applies to using the Spotify Platform or Spotify Content in this game. In
+addition, since 27 November 2024 new Web API applications no longer receive
+30-second `preview_url` values, and streaming Spotify audio requires every
+listener to have Premium and to use the Web Playback SDK — neither is compatible
+with a frictionless, account-free blindtest. Public-playlist URL import would
+still be Spotify Platform use in a game and would not solve playback.
+
+We therefore did **not** fake an OAuth flow or ship a disabled “connect Spotify”
+button. The compliant path is independent track metadata plus licensed preview
+audio. See [docs/spotify.md](docs/spotify.md) for the evidence, exact blockers and
+alternatives (including what would be required from a licensed audio provider).
+
+Exportify's MIT-licensed request/pagination approach informed the server-side
+importer (Retry-After handling, bounded pages, null/local item filtering). No
+Spotify code is executed by Blindtest. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Tech stack
+
+| Layer | Tools |
+| --- | --- |
+| Server | Node.js 20+, Express, Socket.io |
+| Client | React 19, Vite 6, Tailwind CSS 4 |
+| Audio | Apple iTunes 30-second previews |
+| Identity | Browser-local guest id + server-issued opaque resume token |
+| Tests | `node:test`, a socket integration harness, mocked provider responses |
+
+## Quick start
+
+Requires Node.js 20 or newer.
+
 ```bash
+# 1. Install dependencies for the root, server/ and client/
 npm run install:all
-```
-*(Or install manually in the root, `server/`, and `client/` directories)*
 
-### 2. Run in Development Mode (Client + Server in one command)
-```bash
+# 2. Copy the environment template and adjust if needed
+cp .env.example .env
+
+# 3. Run the server and the client together
 npm run dev
 ```
-- **Frontend:** [http://localhost:5173](http://localhost:5173)
-- **Backend WebSocket:** [http://localhost:3001](http://localhost:3001)
 
-### 3. Run Services Separately
-- **Server only:**
-  ```bash
-  npm run server
-  ```
-- **Client only:**
-  ```bash
-  npm run client
-  ```
+- Frontend: <http://localhost:5173>
+- Backend (HTTP + WebSocket): <http://localhost:3001>
 
----
+In development, Vite proxies `/api` and `/socket.io` to the backend, so leaving
+`VITE_SERVER_URL` empty works out of the box. The server loads the repository
+`.env` file (and an optional `server/.env`).
 
-## 🧪 Automated Tests
+### Running services separately
 
-Run server test suites validating the game engine, fuzzy logic, chat, and anti-repetition rules:
 ```bash
-npm test --prefix server
+npm run server   # backend only, restarts on change
+npm run client   # frontend only
 ```
 
-Build the client for production:
+### Environment variables
+
+| Variable | Where | Default | Description |
+| --- | --- | --- | --- |
+| `PORT` | server | `3001` | HTTP/WebSocket port |
+| `CLIENT_ORIGIN` | server | `*` | Allowed CORS origin; set to the public client origin in production |
+| `ITUNES_COUNTRY` | server | `US` | Storefront used for preview resolution |
+| `RECONNECT_GRACE_MS` | server | `60000` | Seat hold after disconnect |
+| `EMPTY_ROOM_TTL_MS` | server | `600000` | Empty private-room lifetime |
+| `ROOM_TTL_MS` | server | `21600000` | Maximum private-room lifetime |
+| `ROOM_CLEANUP_INTERVAL_MS` | server | `30000` | Sweeper interval |
+| `MAX_ROOMS` | server | `300` | Total concurrent rooms |
+| `MAX_PLAYERS_PER_ROOM` | server | `16` | Room capacity |
+| `MAX_IMPORT_TRACKS` | server | `100` | Entries accepted per import |
+| `IMPORT_RATE_LIMIT` | server | `12` | Imports per IP per hour |
+| `CREATE_ROOM_RATE_LIMIT` | server | `15` | Room creations per IP per 10 min |
+| `JOIN_RATE_LIMIT` | server | `60` | Join attempts per IP per minute |
+| `CODE_RATE_LIMIT` | server | `30` | Code attempts per IP per minute |
+| `GUESS_RATE_LIMIT` | server | `80` | Guesses per socket per 10 s |
+| `CHAT_RATE_LIMIT` | server | `15` | Chats per socket per 10 s |
+| `IMPORT_BATCH_SIZE` | server | `20` | Preview-resolution page size |
+| `VITE_SERVER_URL` | client | empty | Socket.io/API origin; empty means same origin |
+
+Secrets are not used by Blindtest. Do not put provider tokens in the repository
+or in client build variables.
+
+## How a game works
+
+1. A host picks a playlist and starts the game. A 2-second ready cue plays once.
+2. Each round plays a preview clip for 30 seconds. Every player hears the same
+   clip and sees the same clock.
+3. Submitting a guess is validated independently for artist and title:
+   - Artist: `300 + 15 × remaining seconds`
+   - Title: `400 + 20 × remaining seconds`
+   - Both in the same round: `+250` combo bonus
+4. With 3 seconds left, a clue appears: the artist's initial, the number of
+   words in the title, and the release year.
+5. A 4-second reveal shows the artwork, title, artist and year, then the next
+   round starts automatically. The host can skip ahead.
+6. Tracks played in the last two games of a playlist are excluded from the next
+   one, so consecutive games do not repeat songs.
+
+A round ends early when every connected player has either solved both parts or
+passed. Passing keeps the points already earned. Disconnected players do not
+block the round. Players who leave explicitly lose their seat; players who
+disconnect temporarily keep it for the grace period.
+
+## Tests
+
+```bash
+npm test                  # server + client
+npm test --prefix server  # server suite
+npm test --prefix client  # route/identity helpers
+npm run build --prefix client
+```
+
+The server suite covers:
+
+- all three built-in playlists and imported playlist rooms;
+- invitation id/code joins and guest-only joins;
+- nickname validation, duplicate handling and XSS stripping;
+- token-based reconnection, stale-token rejection and host transfer;
+- multiple concurrent rooms, cross-room isolation and host authorization;
+- room expiration/cleanup and timer teardown;
+- duplicate score prevention and answer-leakage checks;
+- CSV/plain parsing, deduplication, unavailable/insufficient tracks;
+- provider retries (`429`/`Retry-After`, `5xx`), missing previews and pagination;
+- the existing gameplay regression suite.
+
+Provider responses are mocked in automated tests. The Apple preview resolver
+has also been exercised against the live iTunes Search API with a six-track
+list; that validates preview resolution, not Spotify (which is intentionally
+not integrated). There is no live Spotify credential test because no Spotify
+OAuth or Web API integration exists.
+
+### Manual browser check
+
+1. Open the lobby, enter a nickname, join a public room.
+2. Create a private room from a built-in playlist; copy the invitation link.
+3. Open the link in a second private/incognito window; enter a different
+   nickname and join.
+4. Start the game from the host window; verify synchronized rounds, typing,
+   reveal, scoreboard and chat.
+5. Refresh the guest window during play and verify the seat/score resume.
+6. Leave and rejoin to verify host transfer and the lobby discovery copy.
+7. Create a room from a pasted track list; verify the import summary and that
+   the room refuses fewer than five playable tracks.
+
+## Deployment
+
+The client is a static build and the server is a long-running Node process, so
+they are deployed separately.
+
+### Client
+
 ```bash
 npm run build --prefix client
 ```
 
----
+Serve `client/dist` from Vercel, Netlify, Cloudflare Pages or any static host.
+Set `VITE_SERVER_URL` to the public backend origin at build time.
 
-## 📁 Project Structure
+`vercel.json` configures the install/build/output and rewrites every path to
+`index.html`, which is required for `/room/<id>` direct navigation and refresh.
+For another host, add the equivalent SPA fallback; otherwise invitation URLs
+will 404 before React can resolve the room.
+
+### Server
+
+Deploy `server/` to Render, Railway, Fly.io or any VPS. Set `PORT` if required,
+allow WebSocket upgrades, and set `CLIENT_ORIGIN` to the client origin.
+
+Use one instance. In-memory rooms, timers, rate limits and resume tokens are
+process-local. A restart closes every room. Horizontal scaling requires a shared
+room store, shared rate limiting and sticky Socket.io sessions, none of which are
+warranted for the current scale.
+
+## Security and game integrity
+
+- The server owns rooms, scores, timers, track selection and host decisions.
+- Host checks use the live socket attached to the host seat, not a client-supplied id.
+- Resume tokens are random, per-seat and only sent to their owner. They are not
+  part of room snapshots or logs.
+- Every socket payload is type-checked and length-bounded; guesses and chat are
+  rate-limited.
+- Answer keys are never included in `room_joined`, `room_update`,
+  `round_started` or leaderboard payloads. Only the reveal phase contains them.
+- Imported audio/artwork URLs must be HTTPS and an allow-listed Apple preview
+  host; arbitrary external URLs are rejected.
+- Playlist imports are bounded (entries, payload size, preview batches) and
+  rate-limited per IP; room creation and code joins are also rate-limited.
+- Duplicate score submissions are ignored through per-round flags.
+- Nicknames and display text have control characters and angle brackets
+  stripped, on top of React's output escaping.
+- CORS is configurable; set `CLIENT_ORIGIN` in production.
+
+## Project structure
 
 ```
 blindtest/
-├── package.json              # Root orchestration scripts (dev / build / install)
-├── .env.example              # Environment variables template
-├── README.md                 # Project documentation
-├── server/                   # Node.js + Express + Socket.io backend
-│   ├── package.json
+├── package.json                 # Root scripts: dev, build, test, install:all
+├── .env.example                 # Environment template
+├── vercel.json                  # Static client SPA deployment
+├── docs/spotify.md              # Feasibility findings and compliant path
+├── THIRD_PARTY_NOTICES.md       # Exportify MIT attribution
+├── design.md                    # Design decisions and visual system
+├── server/
 │   ├── src/
-│   │   ├── index.js          # Express server & Socket.io gateway
-│   │   ├── gameEngine.js     # Rooms, rounds, timers, streaks, and scoring
-│   │   ├── fuzzyMatch.js     # String normalization & Levenshtein matching
-│   │   └── data/
-│   │       └── playlists.js  # RAP US, POP 2000 & EMO ALT track catalogs
-│   └── test/                 # Integration, UX flow, and fuzzy matching tests
-└── client/                   # React frontend (Vite + Tailwind CSS)
-    ├── package.json
-    ├── vite.config.js
-    ├── tailwind.config.js
+│   │   ├── index.js             # Process entry point
+│   │   ├── server.js            # Express + Socket.io gateway and REST API
+│   │   ├── gameEngine.js        # Rooms, rounds, timers, scoring, reconnection
+│   │   ├── identity.js          # Nicknames, guest ids, resume tokens
+│   │   ├── playlistRegistry.js  # Built-in + imported playlist snapshots
+│   │   ├── rateLimiter.js       # Process-local sliding windows
+│   │   ├── fuzzyMatch.js        # Normalization and Levenshtein matching
+│   │   ├── import/              # Parser, iTunes resolver, import service
+│   │   └── data/playlists.js    # Three 250-track catalogs
+│   └── test/                    # Unit, socket and regression suites
+└── client/
     ├── src/
-        ├── App.jsx           # Root layout component
-        ├── index.css         # Charcoal & mauve design tokens
-        ├── context/
-        │   └── SocketContext.jsx # Real-time WebSocket connection state
-        └── components/
-            ├── Lobby.jsx             # Room browser, nickname & avatar picker
-            ├── GameRoom.jsx          # Primary active gameplay screen
-            ├── AudioPlayer.jsx       # Audio playback engine & autoplay unlocker
-            ├── GuessInput.jsx        # Real-time answer submission input
-            ├── CountdownOverlay.jsx  # Game start countdown overlay
-            ├── RevealCard.jsx        # Track reveal artwork & details
-            ├── Leaderboard.jsx       # Real-time rankings & scores
-            ├── ChatFeed.jsx          # Live spoiler-free event feed
-            └── VolumeControl.jsx     # Volume slider & mute button
+    │   ├── App.jsx              # Connection gate + path router
+    │   ├── index.css            # Design tokens and component styles
+    │   ├── context/
+    │   │   └── SocketContext.jsx
+    │   ├── lib/                 # Room links and guest identity helpers
+    │   └── components/
+    │       ├── Lobby.jsx
+    │       ├── CreateRoomDialog.jsx
+    │       ├── InviteRoom.jsx
+    │       ├── GameRoom.jsx
+    │       ├── AudioPlayer.jsx
+    │       └── ...
+    └── test/                    # Pure helper tests
 ```
 
----
+## Data and audio
 
-## 🌐 Production Deployment
+Built-in metadata and artwork are curated by hand. Imported metadata is supplied
+by the host and matched to Apple's public 30-second preview API; no audio files
+are stored in this repository, and no third-party audio is scraped or
+downloaded. Preview URLs are external and may expire or differ by storefront
+(`ITUNES_COUNTRY`). Resolved playable tracks are snapshotted per room.
 
-- **Client (Frontend):** Deploy `client/` to Vercel, Netlify, or Cloudflare Pages. Set `VITE_SERVER_URL` pointing to your deployed WebSocket backend.
-- **Server (Backend):** Deploy `server/` to Render, Railway, Fly.io, or VPS. Configure `PORT` (e.g. `3001` or `8080`).
+## Known limitations
 
----
+- Spotify import is not available and is not represented as a working feature;
+  Spotify's policy prohibits games and quizzes. See [docs/spotify.md](docs/spotify.md).
+- Apple previews are 30-second AAC clips, not full tracks. Some tracks have no
+  preview, may be region-restricted, or may change availability over time.
+- Imported playlists are validated against Apple's catalog, so a track that is
+  available on another service but not in the selected iTunes storefront will be
+  reported as unavailable.
+- Room state is in memory; restarts and multi-instance deployments are not
+  supported without a shared store.
+- The client tests cover routing and identity helpers; the multiplayer path is
+  covered at the socket level rather than by a browser automation suite.
 
-## 📄 License
+## Contributing
 
-This project is open source and available under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Blindtest is [MIT](LICENSE). Exportify attribution is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

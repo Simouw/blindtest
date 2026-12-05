@@ -4,18 +4,23 @@
 
 The app is a synchronous music quiz. Prioritize choosing a playlist, hearing the clip, answering, and comparing scores. The original studio-console direction below is historical; these decisions supersede it.
 
-- Two playlist choices, remembered identity and sound settings, no account required.
-- Creating a room enters it immediately. Invitation links join existing rooms and clearly report expired rooms. Custom rooms are public in the lobby.
+- Three public playlist rooms (Rap US, 2000s Pop, Emo & Alt), plus private temporary rooms. No account required; a nickname is the only identity a guest provides.
+- The nickname is remembered locally and can be changed before the next game. The server issues an opaque player id and a per-seat resume token; duplicate names are auto-suffixed. Nicknames are never used as identifiers.
+- Creating a room enters it immediately. Private rooms are unlisted and invitation-only by default. They have an unpredictable invitation path, a 6-character convenience code, a host, an independent playlist snapshot and independent timers/scores.
+- Invitation links (`/room/<id>`) resolve over HTTP before asking for a nickname, show room name/playlist/status/players, and report missing, expired, full, in-progress and finished rooms clearly. Direct navigation and refresh are handled by the SPA fallback.
+- Late joining during a live round is allowed and starts at zero points; the player receives the current clip, remaining time and scoreboard. Reconnecting within the grace period restores the same seat and score.
+- Custom playlists are imported from an independent track list or CSV. The server validates and deduplicates entries, resolves licensed Apple 30-second previews once, and shows discovered/playable/unavailable/duplicate counts. Fewer than five playable tracks rejects the import.
+- Spotify is deliberately not integrated: its Developer Policy prohibits games and trivia quizzes, and new API apps lack preview URLs. The UI explains this rather than offering a dead OAuth button. See `docs/spotify.md`.
 - One two-second ready cue at game start. Four-second reveals go directly to the next song; the host may advance sooner.
 - The answer field stays mounted during play and reveal. Enter submits; artist/title progress shows what remains. Each song clears the previous answer state.
-- Passing preserves earned points. End early when every player has solved or passed.
-- Host-only start and advance; controls transfer when the host leaves.
+- Passing preserves earned points. End early when every connected player has solved or passed; disconnected players do not block the round.
+- Host-only start and advance; controls transfer after the host leaves or after the reconnection grace period expires. A host disconnect does not destroy an active game.
 - Actual playback status, sound testing, autoplay recovery, retry, remembered volume and mute.
 - Final scores, the songs played, replay, and another playlist. No forced replay.
 - Phone layout puts answering before the scoreboard and chat. Reduced-motion preferences are respected.
 
 ### Visual system
-Carbon black #050607 is the continuous canvas, with warm white text and orange #ff6a2a as the single interface accent. The interface avoids decorative texture: orange identifies primary actions, progress, focus, and sound. Sections use spacing and divider lines instead of grey containers. The lavender and terracotta typographic playlist covers remain the main card surfaces. The animated SVG sound mark uses solid bars. The quiz stage keeps one stable height across ready, listening, reveal, and results so the interface does not jump between states. Space Grotesk handles headings, Plus Jakarta Sans handles body copy, and scores and timers use tabular figures. Keyboard focus stays explicit and reduced-motion preferences stop the animation.
+Carbon black #101112 is the continuous canvas, with warm white text and a solid warm-white primary action. Blue #4da3ff is reserved for keyboard focus and selection, and small muted status colors carry success, danger and warning. The interface avoids decorative texture: sections use spacing and divider lines instead of grey containers. The lavender, terracotta and gold typographic playlist covers are the main card surfaces. The animated SVG sound mark uses solid bars. The quiz stage keeps one stable height across ready, listening, reveal, and results so the interface does not jump between states. Space Grotesk handles headings, Plus Jakarta Sans handles body copy, and scores and timers use tabular figures. Keyboard focus stays explicit and reduced-motion preferences stop the animation.
 
 ### Applying the three supplied transcripts
 The relevant ideas are sensible defaults, early value, visible progress, personal ownership, feedback, and social competition. Applied through remembered identity, easy room entry, accurate round progress, private answer feedback, shared rooms, and live scores.
@@ -27,8 +32,8 @@ The shared 30-second round supplies an honest clock. Additional daily deadlines,
 - Nielsen Norman Group: visible status, user control, consistency, error recovery, and minimal task-relevant information. https://www.nngroup.com/articles/ten-usability-heuristics/
 
 ### Verification boundaries
-Automated checks cover round sequencing, score/answer resets, passing, late joins, permissions, host transfer, replay history, timing, track rotation, fuzzy matching, and multiplayer events. Browser checks cover room creation, real media playback, answer feedback, and narrow-screen layout. Audio URLs are external and their availability can change.
-Rooms and scores remain in server memory. A disconnection requires rejoining with a new score; the UI explains this. Browser viewport testing does not establish physical iOS/Android behavior.
+Automated checks cover round sequencing, score/answer resets, passing, late joins, permissions, host transfer, replay history, timing, track rotation, fuzzy matching, multiplayer events, invitation routing, nickname handling, reconnection, room expiry, imported-playlist validation and provider retry behaviour. The Apple preview resolver was smoke-tested against the live iTunes Search API; automated provider tests use deterministic mocks. There is no live Spotify validation because Spotify is intentionally not integrated.
+Rooms and scores remain in server memory and do not survive restarts; multi-instance deployments would split rooms. Browser viewport testing does not establish physical iOS/Android behavior.
 
 ---
 
