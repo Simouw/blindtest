@@ -223,3 +223,87 @@ test('per-IP import and room-creation limits stop abuse without affecting a norm
   const blocked = await once(socket, 'game_error');
   assert.equal(blocked.code, 'rate_limited');
 });
+
+test('async import jobs report progress and return a preview-free playlist', async t => {
+  const server = createBlindtestServer({
+    previewResolver: async track => {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      return candidate(track);
+    },
+    gameManagerOptions: { autoCleanup: false },
+    logger: silentLogger
+  });
+  t.after(async () => { await server.close(); });
+  const address = await server.start(0);
+  const url = `http://127.0.0.1:${address.port}`;
+  const tracks = Array.from({ length: 20 }, (_, index) => ({ artist: `Job ${index}`, title: `Song ${index}` }));
+
+  const start = await fetch(`${url}/api/playlists/import`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Async mix', tracks, async: true, guestId: 'job-guest' })
+  });
+  assert.equal(start.status, 202);
+  const { jobId } = await start.json();
+  assert.match(jobId, /^impjob_/);
+
+  let job = null;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    job = await (await fetch(`${url}/api/imports/${jobId}`)).json();
+    if (job.status !== 'running') break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(job.status, 'done');
+  assert.equal(job.result.summary.playable, 20);
+  assert.equal(job.result.summary.checked, 20);
+  assert.equal(JSON.stringify(job.result).includes('previewUrl'), false);
+  assert.match(job.result.playlist.id, /^import_/);
+
+  const missing = await fetch(`${url}/api/imports/does-not-exist`);
+  assert.equal(missing.status, 404);
+});
+
+test('room settings update in real time and lock once the game starts', async t => {
+  const server = createBlindtestServer({
+    previewResolver: async track => candidate(track),
+    gameManagerOptions: { autoCleanup: false },
+    logger: silentLogger
+  });
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients) client.disconnect();
+    await server.close();
+  });
+  const address = await server.start(0);
+  const url = `http://127.0.0.1:${address.port}`;
+
+  const host = await connect(url); clients.push(host);
+  host.emit('create_room', {
+    name: 'Settings room', playlistId: 'rap_us', nickname: 'Host',
+    settings: { rounds: 6, roundDuration: 20, helpTimerSeconds: 5, hintsEnabled: true, shuffle: true, allowLateJoin: false, maxPlayers: 4 }
+  });
+  const room = await once(host, 'room_joined');
+  assert.equal(room.settings.rounds, 6);
+  assert.equal(room.settings.roundDuration, 20);
+  assert.equal(room.settings.allowLateJoin, false);
+
+  const guest = await connect(url); clients.push(guest);
+  guest.emit('join_room', { roomId: room.id, nickname: 'Guest' });
+  await once(guest, 'room_joined');
+
+  const updatePromise = once(guest, 'room_update');
+  host.emit('update_room_settings', { settings: { rounds: 4, roundDuration: 15, helpTimerSeconds: 4, hintsEnabled: false, shuffle: false, allowLateJoin: true, maxPlayers: 4 } });
+  const updatedState = await updatePromise;
+  assert.equal(updatedState.settings.rounds, 4);
+  assert.equal(updatedState.settings.hintsEnabled, false);
+  assert.equal(updatedState.settings.allowLateJoin, true);
+
+  guest.emit('update_room_settings', { settings: { rounds: 3 } });
+  const denied = await once(guest, 'game_error');
+  assert.equal(denied.code, 'host_only');
+
+  host.emit('start_game');
+  await once(host, 'countdown_started');
+  host.emit('update_room_settings', { settings: { rounds: 3 } });
+  const locked = await once(host, 'game_error');
+  assert.equal(locked.code, 'settings_locked');
+});

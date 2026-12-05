@@ -64,9 +64,9 @@ test('late join receives live audio and remaining time without secret answers', 
   assert.equal(data.startedAt, room.roundStartTime);
 });
 
-test('last three seconds reveal a bounded clue without exposing the answer', t => {
+test('the six-second hint reveals a bounded clue without exposing the answer', t => {
   const { room, events, join, tick, start } = setup(t);
-  join('host'); start(); tick(27);
+  join('host'); start(); tick(24);
   const track = room.trackList[0];
   const cue = events.findLast(e => e.event === 'last_chance_cue').data;
   assert.deepEqual(cue, {

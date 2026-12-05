@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrackList, PlaylistImportError, MAX_IMPORT_TRACKS } from '../src/import/parsePlaylist.js';
-import { createPreviewResolver, resolvePlaylistPreviews } from '../src/import/itunes.js';
+import { parseTrackList, PlaylistImportError } from '../src/import/parsePlaylist.js';import { createPreviewResolver, resolvePlaylistPreviews } from '../src/import/itunes.js';
 import { buildImportedPlaylist } from '../src/import/service.js';
 import { PlaylistRegistry, isAllowedMediaUrl, normalizeTrack } from '../src/playlistRegistry.js';
 import { makePlayableTracks } from './helpers.js';
@@ -88,10 +87,10 @@ test('headerless two-column CSV is interpreted as artist, title', () => {
   assert.equal(result.tracks[1].title, 'Hot in Herre');
 });
 
-test('imports reject short, oversized and empty lists', () => {
+test('imports reject short, empty and over-large input lists', () => {
   assert.throws(() => parseTrackList({ text: '' }), error => error instanceof PlaylistImportError && error.code === 'empty_import');
   assert.throws(() => parseTrackList({ text: 'A - B\nC - D' }), error => error.code === 'insufficient_tracks');
-  const tooMany = Array.from({ length: MAX_IMPORT_TRACKS + 1 }, (_, index) => `Artist ${index} - Song ${index}`).join('\n');
+  const tooMany = Array.from({ length: 2001 }, (_, index) => `Artist ${index} - Song ${index}`).join('\n');
   assert.throws(() => parseTrackList({ text: tooMany }), error => error.code === 'too_many_tracks');
 });
 
@@ -174,9 +173,9 @@ test('playlist resolution runs in bounded pages and reports progress', async () 
   assert.equal(result.playable.length, 44);
   assert.equal(result.unavailable.length, 1);
   assert.deepEqual(progress, [
-    { processed: 20, total: 45 },
-    { processed: 40, total: 45 },
-    { processed: 45, total: 45 }
+    { processed: 20, total: 45, sourceTotal: 45, playable: 19, unavailable: 1 },
+    { processed: 40, total: 45, sourceTotal: 45, playable: 39, unavailable: 1 },
+    { processed: 45, total: 45, sourceTotal: 45, playable: 44, unavailable: 1 }
   ]);
 });
 
@@ -200,6 +199,9 @@ test('buildImportedPlaylist reports discovered, playable, unavailable and duplic
   assert.deepEqual(result.summary, {
     discovered: 9,
     unique: 8,
+    checked: 8,
+    notChecked: 0,
+    stoppedEarly: false,
     playable: 7,
     unavailable: 1,
     failed: 0,
@@ -245,4 +247,63 @@ test('normalizeTrack rejects tracks without an allowed preview', () => {
   assert.equal(normalizeTrack({ artist: 'A', title: 'B', previewUrl: 'https://evil.example/a.m4a' }), null);
   assert.equal(normalizeTrack({ artist: '', title: 'B', previewUrl: 'https://audio-ssl.itunes.apple.com/a.m4a' }), null);
   assert.ok(normalizeTrack({ artist: 'A', title: 'B', previewUrl: 'https://audio-ssl.itunes.apple.com/a.m4a' }));
+});
+
+test('full Exportify CSV headers are detected automatically', () => {
+  const header = 'Track URI,Track Name,Artist URI(s),Artist Name(s),Album URI,Album Name,Album Artist URI(s),Album Artist Name(s),Album Release Date,Album Image URL,Disc Number,Track Number,Track Duration,Track Preview URL,Explicit,Popularity,ISRC,Added By,Added At';
+  const row = (title, artist, date, isrc) => `"spotify:track:x","${title}","spotify:artist:x","${artist}","spotify:album:x","Album","spotify:artist:x","${artist}","${date}","https://i.scdn.co/image/x",1,1,210000,"",false,50,"${isrc}","user","2024-01-01"`;
+  const csv = [
+    header,
+    row('One More Time', 'Daft Punk', '2001-03-12', 'GBDUW0000059'),
+    row('Hot in Herre', 'Nelly', '2002-06-25', 'USUR10200228'),
+    row('Lose Yourself', 'Eminem', '2002-10-29', 'USUM71214058'),
+    row('Yeah!', 'Usher', '2004-03-23', 'USAR10300123'),
+    row('Hey Ya!', 'Outkast', '2003-09-23', 'USAR10300456')
+  ].join('\n');
+  const result = parseTrackList({ text: csv });
+  assert.equal(result.tracks.length, 5);
+  assert.equal(result.tracks[0].album, 'Album');
+  assert.equal(result.tracks[0].year, '2001');
+  assert.equal(result.tracks[0].isrc, 'GBDUW0000059');
+});
+
+test('large playlists sample across the list and stop after enough playable previews', async () => {
+  const tracks = makePlayableTracks(400).map(track => ({ artist: track.artist, title: track.title }));
+  const result = await resolvePlaylistPreviews(tracks, {
+    batchSize: 10,
+    maxChecks: 50,
+    targetPlayable: 10,
+    shuffleFn: items => [...items].reverse(),
+    resolver: async track => ({
+      previewUrl: `https://audio-ssl.itunes.apple.com/${encodeURIComponent(track.title)}.m4a`,
+      artworkUrl: null
+    })
+  });
+
+  assert.equal(result.checked, 10);
+  assert.equal(result.notChecked, 390);
+  assert.equal(result.stoppedEarly, true);
+  assert.equal(result.playable.length, 10);
+  assert.equal(result.playable[0].title, 'Song 400');
+});
+
+test('large imported playlists are capped to the playable snapshot size', async () => {
+  const tracks = makePlayableTracks(300).map(track => ({ artist: track.artist, title: track.title }));
+  const result = await buildImportedPlaylist({
+    name: 'Huge playlist',
+    tracks,
+    maxPlayableTracks: 12,
+    maxChecks: 60,
+    shuffleFn: items => [...items].reverse(),
+    resolver: async track => ({
+      previewUrl: `https://audio-ssl.itunes.apple.com/${encodeURIComponent(track.title)}.m4a`,
+      artworkUrl: null
+    })
+  });
+
+  assert.equal(result.tracks.length, 12);
+  assert.equal(result.summary.playable, 12);
+  assert.equal(result.summary.checked, 20);
+  assert.equal(result.summary.notChecked, 280);
+  assert.equal(result.summary.stoppedEarly, true);
 });

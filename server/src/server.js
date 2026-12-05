@@ -7,9 +7,11 @@ import { PlaylistRegistry } from './playlistRegistry.js';
 import { PLAYLISTS } from './data/playlists.js';
 import { createPreviewResolver } from './import/itunes.js';
 import { buildImportedPlaylist } from './import/service.js';
-import { PlaylistImportError, MAX_IMPORT_TRACKS, MIN_PLAYABLE_TRACKS } from './import/parsePlaylist.js';
+import { ImportJobStore } from './import/jobs.js';
+import { PlaylistImportError, MAX_IMPORT_ENTRIES, MAX_IMPORT_TRACKS, MIN_PLAYABLE_TRACKS } from './import/parsePlaylist.js';
 import { clientAddress, clientKey, RateLimiter } from './rateLimiter.js';
 import { sanitizeAvatar, sanitizeDisplayText, sanitizeRoomName, validateNickname } from './identity.js';
+import { AUDIO_PREVIEW_SECONDS, DEFAULT_ROOM_SETTINGS, SETTINGS_LIMITS } from './roomSettings.js';
 
 function envInt(name, fallback) {
   const value = Number(process.env[name]);
@@ -87,12 +89,46 @@ export function createBlindtestServer({
     next();
   });
   app.use(cors({ origin: requestedOrigin(), methods: ['GET', 'POST'], maxAge: 86400 }));
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   const registry = playlistRegistry || new PlaylistRegistry();
   const gameManager = new GameManager(io, { ...gameManagerOptions, playlistRegistry: registry });
   const resolver = previewResolver || createPreviewResolver({ fetchImpl, country });
-  const maxImportTracks = envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS);
+  const maxImportTracks = Math.max(MIN_PLAYABLE_TRACKS, Math.min(200, envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS)));
+  const maxImportChecks = Math.max(maxImportTracks, Math.min(1000, envInt('MAX_IMPORT_CHECKS', 180)));
+  const maxImportEntries = Math.max(100, Math.min(5000, envInt('MAX_IMPORT_ENTRIES', MAX_IMPORT_ENTRIES)));
+  const importJobs = new ImportJobStore();
+
+  async function performImport(body, onProgress = () => {}) {
+    const built = await buildImportedPlaylist({
+      name: body.name,
+      description: body.description,
+      text: body.text,
+      tracks: body.tracks,
+      resolver,
+      batchSize: importBatchSize,
+      maxPlayableTracks: maxImportTracks,
+      maxChecks: maxImportChecks,
+      maxEntries: maxImportEntries,
+      onProgress
+    });
+    const playlist = registry.createImported({
+      name: body.name || 'Imported playlist',
+      description: body.description || '',
+      tracks: built.tracks,
+      ownerKey: typeof body.guestId === 'string' ? body.guestId.slice(0, 80) : null
+    });
+    return {
+      playlist: {
+        id: playlist.id,
+        name: playlist.name,
+        summary: built.summary,
+        tracks: playlist.tracks.map(publicTrackSummary)
+      },
+      summary: built.summary,
+      unavailable: built.unavailable
+    };
+  }
 
   const importLimiter = new RateLimiter({ limit: envInt('IMPORT_RATE_LIMIT', 12), windowMs: 60 * 60 * 1000 });
   const createLimiter = new RateLimiter({ limit: envInt('CREATE_ROOM_RATE_LIMIT', 15), windowMs: 10 * 60 * 1000 });
@@ -100,6 +136,7 @@ export function createBlindtestServer({
   const guessLimiter = new RateLimiter({ limit: envInt('GUESS_RATE_LIMIT', 80), windowMs: 10 * 1000 });
   const chatLimiter = new RateLimiter({ limit: envInt('CHAT_RATE_LIMIT', 15), windowMs: 10 * 1000 });
   const codeLimiter = new RateLimiter({ limit: envInt('CODE_RATE_LIMIT', 30), windowMs: 60 * 1000 });
+  const settingsLimiter = new RateLimiter({ limit: envInt('SETTINGS_RATE_LIMIT', 40), windowMs: 10 * 1000 });
 
   const sweeper = setInterval(() => {
     importLimiter.cleanup();
@@ -108,6 +145,8 @@ export function createBlindtestServer({
     guessLimiter.cleanup();
     chatLimiter.cleanup();
     codeLimiter.cleanup();
+    settingsLimiter.cleanup();
+    importJobs.cleanup();
   }, 5 * 60 * 1000);
   sweeper?.unref?.();
 
@@ -123,7 +162,14 @@ export function createBlindtestServer({
       spotifyImport: false,
       spotifyImportReason: 'Spotify Developer Policy prohibits games, including trivia quizzes.',
       minPlayableTracks: MIN_PLAYABLE_TRACKS,
-      maxImportTracks
+      maxImportTracks,
+      maxImportChecks,
+      maxImportEntries,
+      audioPreviewSeconds: AUDIO_PREVIEW_SECONDS,
+      roomSettings: {
+        defaults: DEFAULT_ROOM_SETTINGS,
+        limits: SETTINGS_LIMITS
+      }
     });
   });
 
@@ -159,44 +205,42 @@ export function createBlindtestServer({
     }
 
     const body = req.body || {};
-    if (typeof body.text === 'string' && body.text.length > 200_000) {
+    if (typeof body.text === 'string' && body.text.length > 1_500_000) {
       return res.status(413).json({ error: 'That track list is too large.', code: 'payload_too_large' });
     }
-    if (Array.isArray(body.tracks) && body.tracks.length > 500) {
+    if (Array.isArray(body.tracks) && body.tracks.length > maxImportEntries) {
       return res.status(413).json({ error: 'That track list is too large.', code: 'payload_too_large' });
     }
 
+    if (body.async === true) {
+      const job = importJobs.create(ip);
+      res.status(202).json({ jobId: job.id, status: 'running' });
+      performImport(body, progress => importJobs.update(job, progress))
+        .then(result => importJobs.complete(job, result))
+        .catch(error => {
+          const { status, body: errorBody } = importErrorResponse(error);
+          if (status >= 500) logger.error('[Import] job failure:', error.message);
+          importJobs.fail(job, { ...errorBody, status });
+        });
+      return;
+    }
+
     try {
-      const built = await buildImportedPlaylist({
-        name: body.name,
-        description: body.description,
-        text: body.text,
-        tracks: body.tracks,
-        resolver,
-        batchSize: importBatchSize,
-        maxTracks: maxImportTracks
-      });
-      const playlist = registry.createImported({
-        name: body.name || 'Imported playlist',
-        description: body.description || '',
-        tracks: built.tracks,
-        ownerKey: typeof body.guestId === 'string' ? body.guestId.slice(0, 80) : null
-      });
-      res.json({
-        playlist: {
-          id: playlist.id,
-          name: playlist.name,
-          summary: built.summary,
-          tracks: playlist.tracks.map(publicTrackSummary)
-        },
-        summary: built.summary,
-        unavailable: built.unavailable
-      });
+      res.json(await performImport(body));
     } catch (error) {
       const { status, body: errorBody } = importErrorResponse(error);
       if (status >= 500) logger.error('[Import] unexpected failure:', error.message);
       res.status(status).json(errorBody);
     }
+  });
+
+  app.get('/api/imports/:jobId', (req, res) => {
+    const job = importJobs.get(req.params.jobId, clientAddress(req));
+    res.setHeader('Cache-Control', 'no-store');
+    if (!job) {
+      return res.status(404).json({ error: 'That import job is no longer available.', code: 'job_not_found' });
+    }
+    res.json(job);
   });
 
   function emitError(socket, error, fallback = 'Something went wrong. Try again.') {
@@ -245,7 +289,8 @@ export function createBlindtestServer({
           creatorSocketId: socket.id,
           isDefault: false,
           isPublic: false,
-          importedOwnerKey: playlist.ownerKey || null
+          importedOwnerKey: playlist.ownerKey || null,
+          settings: data.settings
         });
         if (socket.roomId) gameManager.leaveRoom(socket);
         try {
@@ -323,6 +368,29 @@ export function createBlindtestServer({
     });
 
     socket.on('leave_room', () => gameManager.leaveRoom(socket));
+
+    socket.on('update_room_settings', payload => {
+      try {
+        if (!socket.roomId) throw new GameError('Join a room before changing settings.', 'room_required');
+        if (!settingsLimiter.consume(socket.id).allowed) {
+          return socket.emit('game_error', { message: 'Too many settings changes. Wait a moment.', code: 'rate_limited' });
+        }
+        const settings = gameManager.updateRoomSettings(socket.roomId, socket.id, payload?.settings || {});
+        socket.emit('settings_updated', { settings });
+      } catch (error) {
+        emitError(socket, error, 'The settings could not be updated.');
+      }
+    });
+
+    socket.on('reset_room_settings', () => {
+      try {
+        if (!socket.roomId) throw new GameError('Join a room before changing settings.', 'room_required');
+        const settings = gameManager.resetRoomSettings(socket.roomId, socket.id);
+        socket.emit('settings_updated', { settings });
+      } catch (error) {
+        emitError(socket, error, 'The settings could not be reset.');
+      }
+    });
 
     socket.on('start_game', () => {
       if (!socket.roomId) return;

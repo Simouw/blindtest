@@ -14,9 +14,10 @@
 import { sanitizeDisplayText } from '../identity.js';
 import { normalizeString } from '../fuzzyMatch.js';
 
-export const MAX_IMPORT_TRACKS = 100;
+export const MAX_IMPORT_ENTRIES = 2000;
+export const MAX_IMPORT_TRACKS = 60;
 export const MIN_PLAYABLE_TRACKS = 5;
-export const MAX_INPUT_LINES = 500;
+export const MAX_INPUT_LINES = MAX_IMPORT_ENTRIES;
 
 const HEADER_ALIASES = {
   title: ['title', 'track', 'track name', 'trackname', 'song', 'song name', 'name'],
@@ -115,14 +116,14 @@ function splitPlainLine(line) {
  *   }
  * }}
  */
-export function parseTrackList({ text, tracks, maxTracks = MAX_IMPORT_TRACKS } = {}) {
+export function parseTrackList({ text, tracks, maxEntries = MAX_IMPORT_ENTRIES } = {}) {
   const candidates = [];
   let invalid = 0;
   let discovered = 0;
 
   if (Array.isArray(tracks)) {
-    if (tracks.length > MAX_INPUT_LINES) {
-      throw new PlaylistImportError(`A playlist can contain at most ${MAX_INPUT_LINES} entries.`, 'too_many_tracks');
+    if (tracks.length > maxEntries) {
+      throw new PlaylistImportError(`A playlist can contain at most ${maxEntries} entries.`, 'too_many_tracks');
     }
     for (const entry of tracks) {
       discovered++;
@@ -135,8 +136,8 @@ export function parseTrackList({ text, tracks, maxTracks = MAX_IMPORT_TRACKS } =
       throw new PlaylistImportError('Paste a track list or choose a CSV file first.', 'empty_import');
     }
     const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'));
-    if (lines.length > MAX_INPUT_LINES) {
-      throw new PlaylistImportError(`A playlist can contain at most ${MAX_INPUT_LINES} entries.`, 'too_many_tracks');
+    if (lines.length > maxEntries) {
+      throw new PlaylistImportError(`A playlist can contain at most ${maxEntries} entries.`, 'too_many_tracks');
     }
 
     const firstFields = parseCsvLine(lines[0]);
@@ -200,11 +201,11 @@ export function parseTrackList({ text, tracks, maxTracks = MAX_IMPORT_TRACKS } =
     unique.push(track);
   }
 
-  if (unique.length > maxTracks) {
+  if (unique.length > maxEntries) {
     throw new PlaylistImportError(
-      `A playlist can contain at most ${maxTracks} playable tracks. Split it into smaller lists.`,
+      `A playlist can contain at most ${maxEntries} entries. Split it into smaller lists.`,
       'too_many_tracks',
-      { max: maxTracks, found: unique.length }
+      { max: maxEntries, found: unique.length }
     );
   }
 

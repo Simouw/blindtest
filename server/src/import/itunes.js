@@ -169,18 +169,34 @@ export function createPreviewResolver({
  * Resolves a whole candidate list in bounded pages. This keeps provider
  * pressure predictable and gives the client real progress milestones.
  */
+function shuffleTracks(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 export async function resolvePlaylistPreviews(tracks, {
   resolver,
   batchSize = RESOLVE_BATCH_SIZE,
+  maxChecks = 180,
+  targetPlayable = 60,
+  shuffleFn = shuffleTracks,
   onProgress = () => {}
 } = {}) {
   if (typeof resolver !== 'function') throw new Error('A preview resolver is required.');
   const playable = [];
   const unavailable = [];
   const failed = [];
+  const checkLimit = Math.max(1, Math.min(tracks.length, Number(maxChecks) || tracks.length));
+  const queue = tracks.length > checkLimit ? shuffleFn(tracks).slice(0, checkLimit) : [...tracks];
+  const target = Math.max(1, Number(targetPlayable) || checkLimit);
+  let checked = 0;
 
-  for (let offset = 0; offset < tracks.length; offset += batchSize) {
-    const page = tracks.slice(offset, offset + batchSize);
+  for (let offset = 0; offset < queue.length; offset += batchSize) {
+    const page = queue.slice(offset, offset + batchSize);
     const results = await Promise.all(page.map(async track => {
       try {
         return { track, match: await resolver(track), error: null };
@@ -190,6 +206,7 @@ export async function resolvePlaylistPreviews(tracks, {
     }));
 
     for (const { track, match, error } of results) {
+      checked++;
       if (error) {
         // A provider-wide failure should fail the import rather than silently
         // discard the rest of the playlist.
@@ -211,8 +228,23 @@ export async function resolvePlaylistPreviews(tracks, {
       }
     }
 
-    onProgress({ processed: Math.min(offset + batchSize, tracks.length), total: tracks.length });
+    onProgress({
+      processed: checked,
+      total: queue.length,
+      sourceTotal: tracks.length,
+      playable: playable.length,
+      unavailable: unavailable.length
+    });
+
+    if (playable.length >= target) break;
   }
 
-  return { playable, unavailable, failed };
+  return {
+    playable,
+    unavailable,
+    failed,
+    checked,
+    notChecked: Math.max(0, tracks.length - checked),
+    stoppedEarly: checked < tracks.length
+  };
 }

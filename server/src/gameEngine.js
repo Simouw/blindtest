@@ -13,6 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { PlaylistRegistry } from './playlistRegistry.js';
 import { evaluateSubmission } from './fuzzyMatch.js';
 import {
+  AUDIO_PREVIEW_SECONDS,
+  DEFAULT_ROOM_SETTINGS,
+  SettingsError,
+  defaultSettingsForPlaylist,
+  normalizeRoomSettings
+} from './roomSettings.js';
+import {
   createPlayerId,
   createPlayerToken,
   sanitizeAvatar,
@@ -23,9 +30,10 @@ import {
 
 // Phase durations in seconds
 export const COUNTDOWN_DURATION = 2;
-export const ROUND_DURATION = 30;
+export const ROUND_DURATION = AUDIO_PREVIEW_SECONDS;
 export const REVEAL_DURATION = 4;
-export const TRACKS_PER_GAME = 10;
+export const TRACKS_PER_GAME = DEFAULT_ROOM_SETTINGS.rounds;
+export const HELP_TIMER_SECONDS = DEFAULT_ROOM_SETTINGS.helpTimerSeconds;
 
 const ROOM_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_ROOM_IDS = new Set(['rap-us-room', 'pop-2000-room', 'emo-alt-room']);
@@ -178,7 +186,7 @@ export class GameManager {
     if (history.length > 2) history.shift();
   }
 
-  selectTracksForGame(playlistId, count = TRACKS_PER_GAME) {
+  selectTracksForGame(playlistId, count = TRACKS_PER_GAME, { shuffle: shouldShuffle = true } = {}) {
     const allTracks = this.getPlaylistTracks(playlistId);
     if (allTracks.length === 0) return [];
 
@@ -192,7 +200,8 @@ export class GameManager {
       if (available.length < count) available = [...allTracks];
     }
 
-    const selected = shuffle(available).slice(0, Math.min(count, available.length));
+    const ordered = shouldShuffle ? shuffle(available) : available;
+    const selected = ordered.slice(0, Math.min(count, ordered.length));
     this.recordTracksInHistory(playlistId, selected);
     return selected;
   }
@@ -215,6 +224,9 @@ export class GameManager {
     }
     const host = room.hostId ? room.players.get(room.hostId) : null;
     const playerCount = room.players.size;
+    const hasStarted = ['COUNTDOWN', 'PLAYING', 'REVEALING'].includes(room.status);
+    const isFull = playerCount >= room.settings.maxPlayers;
+    const canJoin = !isFull && (!hasStarted || room.settings.allowLateJoin);
     return {
       id: room.id,
       code: room.code,
@@ -225,11 +237,14 @@ export class GameManager {
       status: room.status,
       playerCount,
       connectedPlayers: [...room.players.values()].filter(player => player.connected).length,
-      maxPlayers: this.maxPlayersPerRoom,
-      isFull: playerCount >= this.maxPlayersPerRoom,
-      canJoin: playerCount < this.maxPlayersPerRoom,
-      hasStarted: !['LOBBY', 'ENDED'].includes(room.status),
-      totalRounds: room.trackList.length,
+      maxPlayers: room.settings.maxPlayers,
+      maxPlayersAllowed: this.maxPlayersPerRoom,
+      settings: room.settings,
+      isFull,
+      canJoin,
+      lateJoinAllowed: room.settings.allowLateJoin,
+      hasStarted,
+      totalRounds: room.settings.rounds,
       isDefault: room.isDefault,
       hostNickname: host?.nickname || null,
       players: [...room.players.values()].map(player => ({
@@ -257,11 +272,12 @@ export class GameManager {
         connectedPlayers: [...room.players.values()].filter(player => player.connected).length,
         status: room.status,
         currentRound: room.currentTrackIndex + 1,
-        totalRounds: room.trackList.length,
+        totalRounds: room.settings.rounds,
         totalCatalogTracks: totalCatalog,
         availableTracks: this.getAvailableTracksCount(room.playlistId),
         isDefault: room.isDefault,
-        maxPlayers: this.maxPlayersPerRoom
+        maxPlayers: room.settings.maxPlayers,
+        settings: room.settings
       });
     }
     return list;
@@ -281,6 +297,20 @@ export class GameManager {
     return { id, code };
   }
 
+  validateSettings(input, { trackCount, currentPlayers = 0, previous = null } = {}) {
+    try {
+      return normalizeRoomSettings(input, {
+        trackCount,
+        maxPlayers: this.maxPlayersPerRoom,
+        currentPlayers,
+        previous
+      });
+    } catch (error) {
+      if (error instanceof SettingsError) throw new GameError(error.message, error.code, error.details);
+      throw error;
+    }
+  }
+
   createRoom({
     id,
     code,
@@ -289,7 +319,8 @@ export class GameManager {
     isDefault = false,
     isPublic = isDefault,
     creatorSocketId = null,
-    importedOwnerKey = null
+    importedOwnerKey = null,
+    settings = null
   }) {
     if (this.rooms.size >= this.maxRooms) {
       throw new GameError('The server has reached its room limit. Try again in a few minutes.', 'room_limit');
@@ -306,7 +337,10 @@ export class GameManager {
     let roomCode = (identity.code || '').toUpperCase();
     if (this.codeToRoomId.has(roomCode)) roomCode = this.generateRoomIdentity().code;
 
-    const selectedTracks = this.selectTracksForGame(playlistId, TRACKS_PER_GAME);
+    const roomSettings = isDefault
+      ? defaultSettingsForPlaylist(playlist.tracks.length, { maxPlayers: this.maxPlayersPerRoom })
+      : this.validateSettings(settings, { trackCount: playlist.tracks.length });
+    const selectedTracks = this.selectTracksForGame(playlistId, roomSettings.rounds, { shuffle: roomSettings.shuffle });
     const room = {
       id: identity.id,
       code: roomCode,
@@ -317,6 +351,7 @@ export class GameManager {
       isDefault,
       isPublic,
       importedOwnerKey,
+      settings: roomSettings,
       hostId: creatorSocketId,
       status: 'LOBBY', // LOBBY | COUNTDOWN | PLAYING | REVEALING | ENDED | EXPIRED
       trackList: selectedTracks,
@@ -324,7 +359,7 @@ export class GameManager {
       roundStartTime: 0,
       timer: null,
       countdownValue: COUNTDOWN_DURATION,
-      roundTimeRemaining: ROUND_DURATION,
+      roundTimeRemaining: roomSettings.roundDuration,
       revealRemaining: 0,
       revealData: null,
       players: new Map(), // current socketId -> Player
@@ -338,6 +373,50 @@ export class GameManager {
     this.rooms.set(room.id, room);
     this.codeToRoomId.set(room.code, room.id);
     return room;
+  }
+
+  updateRoomSettings(roomId, socketId, input) {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new GameError('Room not found.', 'room_not_found');
+    if (room.hostId !== socketId || !room.players.has(socketId)) {
+      throw new GameError('Only the host can change game settings.', 'host_only');
+    }
+    if (room.isDefault) {
+      throw new GameError('Public rooms use the standard rules and cannot be changed.', 'public_room_locked');
+    }
+    if (!['LOBBY', 'ENDED'].includes(room.status)) {
+      throw new GameError('Settings are locked while a game is running.', 'settings_locked');
+    }
+    const trackCount = this.getPlaylistTracks(room.playlistId).length;
+    const next = this.validateSettings(input, {
+      trackCount,
+      currentPlayers: room.players.size,
+      previous: room.settings
+    });
+    room.settings = next;
+    room.roundTimeRemaining = next.roundDuration;
+    this.touch(room);
+    this.broadcastRoomUpdate(room);
+    this.broadcastRoomsList();
+    return next;
+  }
+
+  resetRoomSettings(roomId, socketId) {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new GameError('Room not found.', 'room_not_found');
+    if (room.hostId !== socketId || !room.players.has(socketId)) {
+      throw new GameError('Only the host can change game settings.', 'host_only');
+    }
+    if (room.isDefault) {
+      throw new GameError('Public rooms use the standard rules and cannot be changed.', 'public_room_locked');
+    }
+    if (!['LOBBY', 'ENDED'].includes(room.status)) {
+      throw new GameError('Settings are locked while a game is running.', 'settings_locked');
+    }
+    return this.updateRoomSettings(roomId, socketId, defaultSettingsForPlaylist(
+      this.getPlaylistTracks(room.playlistId).length,
+      { maxPlayers: this.maxPlayersPerRoom }
+    ));
   }
 
   findPlayerByToken(room, token) {
@@ -449,8 +528,12 @@ export class GameManager {
       return room;
     }
 
-    if (room.players.size >= this.maxPlayersPerRoom) {
+    if (room.players.size >= room.settings.maxPlayers) {
       throw new GameError('This room is full. Ask the host to make space or start a new room.', 'room_full');
+    }
+    const hasStarted = ['COUNTDOWN', 'PLAYING', 'REVEALING'].includes(room.status);
+    if (hasStarted && !room.settings.allowLateJoin) {
+      throw new GameError('The host disabled late joining, and this game has already started.', 'late_join_disabled');
     }
 
     const validation = validateNickname(nickname);
@@ -613,11 +696,17 @@ export class GameManager {
 
     const playlistTracks = this.getPlaylistTracks(room.playlistId);
     if (playlistTracks.length === 0) return { error: 'This playlist has no playable tracks.' };
+    if (playlistTracks.length < room.settings.rounds) {
+      return { error: `This playlist now has only ${playlistTracks.length} tracks. Lower the round count or choose another playlist.` };
+    }
+    if (room.players.size > room.settings.maxPlayers) {
+      return { error: 'There are more players than the configured limit. Raise the player limit first.' };
+    }
 
     room.currentTrackIndex = 0;
     room.history = [];
     room.gameNumber++;
-    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME);
+    room.trackList = this.selectTracksForGame(room.playlistId, room.settings.rounds, { shuffle: room.settings.shuffle });
     if (room.trackList.length === 0) return { error: 'This playlist has no playable tracks.' };
 
     for (const player of room.players.values()) {
@@ -672,7 +761,7 @@ export class GameManager {
       player.currentRound = { foundArtist: false, foundTitle: false, roundScore: 0, answeredAt: null, passed: false };
     }
     room.roundStartTime = this.now();
-    room.roundTimeRemaining = ROUND_DURATION;
+    room.roundTimeRemaining = room.settings.roundDuration;
     this.touch(room);
 
     // Never send artist/title before the reveal phase.
@@ -681,8 +770,10 @@ export class GameManager {
       totalRounds: room.trackList.length,
       previewUrl: track.previewUrl,
       artworkUrl: track.artworkUrl,
-      duration: ROUND_DURATION,
-      remaining: ROUND_DURATION,
+      duration: room.settings.roundDuration,
+      remaining: room.settings.roundDuration,
+      helpTimerSeconds: room.settings.helpTimerSeconds,
+      hintsEnabled: room.settings.hintsEnabled,
       startedAt: room.roundStartTime,
       playlistName: room.playlistName,
       roomCode: room.code
@@ -694,7 +785,7 @@ export class GameManager {
       room.roundTimeRemaining--;
       this.io.to(room.id).emit('timer_tick', { remaining: room.roundTimeRemaining });
 
-      if (room.roundTimeRemaining === 3) {
+      if (room.settings.hintsEnabled && room.roundTimeRemaining === room.settings.helpTimerSeconds) {
         this.io.to(room.id).emit('last_chance_cue', createLastChanceCue(track));
       }
       if (room.roundTimeRemaining <= 0) this.endRound(room, 'timeout');
@@ -730,8 +821,8 @@ export class GameManager {
       return;
     }
 
-    const elapsedSec = Math.min(ROUND_DURATION, (now - room.roundStartTime) / 1000);
-    const remainingSec = Math.max(0, ROUND_DURATION - elapsedSec);
+    const elapsedSec = Math.min(room.settings.roundDuration, (now - room.roundStartTime) / 1000);
+    const remainingSec = Math.max(0, room.settings.roundDuration - elapsedSec);
     let pointsAwarded = 0;
     const unlockedTypes = [];
 
@@ -957,12 +1048,16 @@ export class GameManager {
         totalRounds: room.trackList.length,
         previewUrl: track.previewUrl,
         artworkUrl: track.artworkUrl,
-        duration: ROUND_DURATION,
+        duration: room.settings.roundDuration,
         remaining: room.roundTimeRemaining,
+        helpTimerSeconds: room.settings.helpTimerSeconds,
+        hintsEnabled: room.settings.hintsEnabled,
         startedAt: room.roundStartTime,
         playlistName: room.playlistName,
         roomCode: room.code,
-        cue: room.roundTimeRemaining <= 3 ? createLastChanceCue(track) : null,
+        cue: room.settings.hintsEnabled && room.roundTimeRemaining <= room.settings.helpTimerSeconds
+          ? createLastChanceCue(track)
+          : null,
         syncId: `${room.id}-${room.currentTrackIndex}-${this.now()}`,
         myState: this.serializeRoomState(room, socket.id).myState
       });
@@ -986,11 +1081,12 @@ export class GameManager {
     room.status = 'LOBBY';
     room.currentTrackIndex = 0;
     room.hostId = null;
-    room.trackList = this.selectTracksForGame(room.playlistId, TRACKS_PER_GAME);
+    room.trackList = this.selectTracksForGame(room.playlistId, room.settings.rounds, { shuffle: room.settings.shuffle });
     room.history = [];
     room.revealData = null;
     room.revealRemaining = 0;
     room.emptySince = null;
+    room.roundTimeRemaining = room.settings.roundDuration;
     for (const player of room.players.values()) {
       player.score = 0;
       player.streak = 0;
@@ -1036,9 +1132,11 @@ export class GameManager {
       isHost: room.hostId === requestSocketId,
       isDefault: room.isDefault,
       isPublic: room.isPublic,
-      maxPlayers: this.maxPlayersPerRoom,
+      settings: room.settings,
+      maxPlayers: room.settings.maxPlayers,
+      maxPlayersAllowed: this.maxPlayersPerRoom,
       currentTrackIndex: room.currentTrackIndex,
-      totalTracks: room.trackList.length,
+      totalTracks: room.settings.rounds,
       totalCatalogTracks: this.getPlaylistTracks(room.playlistId).length,
       availableTracks: this.getAvailableTracksCount(room.playlistId),
       countdownValue: room.countdownValue,
@@ -1125,7 +1223,7 @@ export class GameManager {
       reason,
       expiredAt: this.now(),
       playerCount: 0,
-      maxPlayers: this.maxPlayersPerRoom,
+      maxPlayers: room.settings.maxPlayers,
       isDefault: room.isDefault
     };
     this.io.to(room.id).emit('room_closed', {
