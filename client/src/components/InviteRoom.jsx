@@ -5,6 +5,7 @@ import { AVATAR_OPTIONS } from './AvatarIcon';
 import BrandMark from './BrandMark';
 import { SoundToggle } from './ui/sound';
 import { nicknameError } from '../lib/identity';
+import { RoomSettingsSummary } from './RoomSettingsFields';
 
 const COVER_THEME = { rap_us: 'rap', pop_2000: 'pop', emo_alt: 'emo' };
 const COVERS = {
@@ -95,6 +96,7 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
             <span className="eyebrow">{info.isDefault ? 'PUBLIC ROOM' : 'PRIVATE INVITATION'}</span>
             <h1 id="invite-title">{info.name}</h1>
             <p className="invite-playlist">Playing <strong>{info.playlistName}</strong></p>
+            <RoomSettingsSummary settings={info.settings} />
             <div className="invite-facts">
               <span><Users size={14} />{info.connectedPlayers} of {info.maxPlayers} connected</span>
               {info.hostNickname && <span><Crown size={14} />Hosted by {info.hostNickname}</span>}
@@ -147,6 +149,7 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
             </div>}
             <p className="setup-note">Saved on this device. You can change it before your next game.</p>
             {info.isFull && <p className="field-error">This room is full. Ask the host to make space.</p>}
+            {!info.canJoin && !info.isFull && info.hasStarted && !info.lateJoinAllowed && <p className="field-error">The host disabled late joining and this game has already started.</p>}
             {info.status === 'COUNTDOWN' && <p className="setup-note">The first clip is about to start — join now to catch it.</p>}
             <button className="button primary large full-width" disabled={!canJoin} type="submit">
               {pending ? <><Loader2 className="spin" size={16} />Joining…</> : <>Join room <ArrowRight size={16} /></>}

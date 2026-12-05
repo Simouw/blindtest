@@ -9,6 +9,8 @@ import RoomChat from './RoomChat';
 import BrandMark from './BrandMark';
 import { SoundToggle } from './ui/sound';
 import { roomInviteUrl } from '../lib/roomLink';
+import { DEFAULT_PRIVATE_SETTINGS, savePrivateSettings } from '../lib/roomSettings';
+import RoomSettingsDialog, { RoomSettingsSummary } from './RoomSettingsFields';
 
 function RoundProgress({ current, total, status }) {
   return <div className="round-progress" style={{ gridTemplateColumns: `repeat(${Math.max(1, total)}, 1fr)` }} aria-label={`Round ${current} of ${total}`}>
@@ -22,7 +24,7 @@ function RoundProgress({ current, total, status }) {
 export default function GameRoom() {
   const { currentRoom, gameStatus, countdown, remainingTime, revealRemaining, roundData, roundCue, revealedTrack, leaderboard,
     myPlayerState, chatMessages, lastFeedback, gameEndedData, leaveRoom, startGame, submitGuess,
-    sendChatMessage, socket, connected, pending, passRound, nextRound } = useSocket();
+    sendChatMessage, socket, connected, pending, pendingAction, passRound, nextRound, updateRoomSettings } = useSocket();
   const [volume, setVolume] = useState(() => {
     const saved = Number(localStorage.getItem('blindtest_volume') ?? 0.8);
     return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 0.8;
@@ -33,6 +35,7 @@ export default function GameRoom() {
   const [showInvite, setShowInvite] = useState(false);
   const [soundChecked, setSoundChecked] = useState(false);
   const audio = useRef(null);
+  const settingsDialog = useRef(null);
 
   useEffect(() => { localStorage.setItem('blindtest_volume', volume); }, [volume]);
   useEffect(() => { localStorage.setItem('blindtest_muted', isMuted); }, [isMuted]);
@@ -40,8 +43,11 @@ export default function GameRoom() {
   const isHost = currentRoom.isHost;
   const host = leaderboard.find(player => player.isHost) || leaderboard.find(player => player.id === currentRoom.hostPlayerId);
   const myPlayerId = currentRoom.myPlayerId || socket?.id;
+  const settings = currentRoom.settings || DEFAULT_PRIVATE_SETTINGS;
+  const helpTimerSeconds = settings.helpTimerSeconds ?? DEFAULT_PRIVATE_SETTINGS.helpTimerSeconds;
+  const hintsEnabled = settings.hintsEnabled !== false;
   const roundNumber = roundData?.roundIndex || revealedTrack?.roundIndex || currentRoom.currentTrackIndex + 1;
-  const totalRounds = roundData?.totalRounds || currentRoom.totalTracks || 10;
+  const totalRounds = roundData?.totalRounds || currentRoom.totalTracks || settings.rounds;
   const playing = gameStatus === 'PLAYING';
   const revealing = gameStatus === 'REVEALING';
   const waiting = gameStatus === 'LOBBY';
@@ -50,6 +56,11 @@ export default function GameRoom() {
   const allFound = myPlayerState.foundArtist && myPlayerState.foundTitle;
   const shareUrl = roomInviteUrl(currentRoom.id);
   const connectedPlayers = leaderboard.filter(player => player.connected !== false).length;
+  const settingsEditable = isHost && !currentRoom.isDefault && (waiting || ended);
+  const saveRoomSettings = nextSettings => {
+    savePrivateSettings(nextSettings);
+    updateRoomSettings(nextSettings);
+  };
 
   const copyInvite = async () => {
     try { await navigator.clipboard.writeText(shareUrl); setInviteStatus('Copied'); setTimeout(() => setInviteStatus(''), 2000); }
@@ -57,7 +68,8 @@ export default function GameRoom() {
   };
   const begin = () => { audio.current?.checkSound(true); startGame(); };
   const playbackLabel = isMuted || volume === 0 ? 'Sound is muted' : audioStatus === 'playing' ? 'Clip playing' : audioStatus === 'blocked' ? 'Enable sound below' : audioStatus === 'error' ? 'Audio unavailable' : audioStatus === 'ended' ? 'Clip finished' : 'Loading clip';
-  const cueUnlocked = Boolean(roundCue && remainingTime <= 3);
+  const cueUnlocked = Boolean(hintsEnabled && roundCue && remainingTime <= helpTimerSeconds);
+  const warningAt = hintsEnabled ? remainingTime === helpTimerSeconds : false;
 
   return <div className="page game-page">
     <header className="game-header">
@@ -77,7 +89,7 @@ export default function GameRoom() {
 
     <main className="game-layout">
       <div className="game-main">
-        <section className={'play-stage stage-' + gameStatus.toLowerCase()} data-warning={playing && remainingTime === 3 ? 'true' : undefined} aria-label="Music quiz">
+        <section className={'play-stage stage-' + gameStatus.toLowerCase()} data-warning={playing && warningAt ? 'true' : undefined} aria-label="Music quiz">
           <div className="stage-topline">
             <div className="stage-meta"><span>{waiting ? 'Ready to play' : ended ? 'Session complete' : `Round ${roundNumber} of ${totalRounds}`}</span><strong>{(me?.score || 0).toLocaleString()} <small>pts</small></strong></div>
             <RoundProgress current={roundNumber} total={totalRounds} status={gameStatus} />
@@ -88,14 +100,15 @@ export default function GameRoom() {
               <div className="stage-symbol"><BrandMark /></div>
               <p className="eyebrow">{currentRoom.playlistName} · {connectedPlayers} {connectedPlayers === 1 ? 'PLAYER' : 'PLAYERS'} IN</p>
               <h2>{connectedPlayers === 1 ? 'Your listening room is ready.' : 'Everyone in? Let’s play.'}</h2>
-              <p>{connectedPlayers === 1 ? 'Start solo now, or invite someone before the first song.' : 'Same clip, same clock. Fast answers earn more.'}</p>
+              <p>{connectedPlayers === 1 ? `Start solo now, or invite someone before the first of ${settings.rounds} songs.` : `Same clip, same clock. ${settings.rounds} songs, ${settings.roundDuration} seconds each.`}</p>
               <div className="waiting-room-bar">
                 <div className="waiting-code"><span className="eyebrow">ROOM CODE</span><strong>{currentRoom.code || '—'}</strong></div>
                 <div className="waiting-playlist"><span className="eyebrow">PLAYLIST</span><strong>{currentRoom.playlistName}</strong></div>
                 <button type="button" className="button secondary" onClick={copyInvite}>{inviteStatus === 'Copied' ? <Check size={15} /> : <Link size={15} />}{inviteStatus || 'Copy invite link'}</button>
               </div>
+              <RoomSettingsSummary settings={settings} canEdit={settingsEditable} editDisabled={!connected || pending} onEdit={() => settingsDialog.current?.open()} />
               <div className="start-actions">
-                {isHost ? <button className="button primary large" data-slot="button" disabled={!connected || pending} onClick={begin}><Play size={17} fill="currentColor" />{pending ? 'Starting…' : 'Start the game'}</button> : <p className="host-note">{host?.connected === false ? 'The host is reconnecting…' : `Waiting for ${host?.nickname || 'the host'} to start.`}</p>}
+                {isHost ? <button className="button primary large" data-slot="button" disabled={!connected || pending} onClick={begin}><Play size={17} fill="currentColor" />{pendingAction === 'start_game' ? 'Starting…' : 'Start the game'}</button> : <p className="host-note">{host?.connected === false ? 'The host is reconnecting…' : `Waiting for ${host?.nickname || 'the host'} to start.`}</p>}
                 <button className="text-button" data-slot="button" data-variant="ghost" onClick={() => { audio.current?.checkSound(); setSoundChecked(true); }}><Volume2 size={16} />{soundChecked ? 'Test again' : 'Test music sound'}</button>
               </div>
             </div>}
@@ -111,7 +124,7 @@ export default function GameRoom() {
                 <h2>{allFound ? 'That’s both.' : myPlayerState.passed ? 'Round passed.' : 'What are you hearing?'}</h2>
                 {(allFound || myPlayerState.passed) && <p>{allFound ? `+${myPlayerState.roundScore} points` : 'Points saved.'}</p>}
               </div>
-              <div className={'vinyl-cue ' + (cueUnlocked ? 'unlocked' : 'locked')} aria-label={cueUnlocked ? 'Last chance clue unlocked' : 'Last chance clue unlocks with three seconds left'}>
+                <div className={'vinyl-cue ' + (cueUnlocked ? 'unlocked' : 'locked')} aria-label={hintsEnabled ? (cueUnlocked ? 'Last chance clue unlocked' : `Last chance clue unlocks with ${helpTimerSeconds} seconds left`) : 'Hints are disabled for this room'}>
                 <div className={'vinyl-disc ' + (audioStatus === 'playing' ? 'spinning' : '')} aria-hidden="true">
                   {roundData?.artworkUrl && <img className="vinyl-artwork" src={roundData.artworkUrl} alt="" onError={event => { event.currentTarget.style.display = 'none'; }} />}
                   <i className="vinyl-ring ring-one" /><i className="vinyl-ring ring-two" /><i className="vinyl-ring ring-three" />
@@ -138,7 +151,7 @@ export default function GameRoom() {
               <p className="eyebrow">{leaderboard.length === 1 ? 'SOLO SESSION COMPLETE' : 'FINAL SCORES'}</p>
               <h2>{leaderboard.length === 1 ? 'Good ears.' : leaderboard[0]?.score === 0 ? 'A tough playlist.' : leaderboard.filter(player => player.score === leaderboard[0]?.score).length > 1 ? 'It’s a tie.' : `${leaderboard[0]?.nickname} takes it.`}</h2>
               <p><strong className="final-score">{(me?.score || 0).toLocaleString()}</strong> points</p>
-              <div className="start-actions">{isHost ? <button className="button primary large" data-slot="button" onClick={begin} disabled={!connected || pending}>Play again <ArrowRight size={18} /></button> : <p>Waiting for {host?.nickname || 'the host'} to start a rematch.</p>}<button className="text-button" data-slot="button" data-variant="ghost" onClick={leaveRoom}>Choose another playlist</button></div>
+              <div className="start-actions">{isHost ? <button className="button primary large" data-slot="button" onClick={begin} disabled={!connected || pending}>Play again <ArrowRight size={18} /></button> : <p>Waiting for {host?.nickname || 'the host'} to start a rematch.</p>}{settingsEditable && <button className="button secondary" data-slot="button" onClick={() => settingsDialog.current?.open()}>Game settings</button>}<button className="text-button" data-slot="button" data-variant="ghost" onClick={leaveRoom}>Choose another playlist</button></div>
             </div>}
           </div>
 
@@ -163,5 +176,7 @@ export default function GameRoom() {
         <RoomChat messages={chatMessages} onSendMessage={sendChatMessage} disabled={!connected} />
       </aside>
     </main>
+
+    {!currentRoom.isDefault && <RoomSettingsDialog ref={settingsDialog} room={currentRoom} onSave={saveRoomSettings} pending={pendingAction === 'update_room_settings'} />}
   </div>;
 }

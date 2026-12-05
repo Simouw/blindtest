@@ -60,3 +60,33 @@ test('room sessions are stored per room so two tabs do not overwrite each other'
   assert.equal(readRoomSession('ROOMAAAAAA').playerToken, 'token-one');
   delete globalThis.window;
 });
+
+test('private room settings clamp to playlist size and validate relationships', async () => {
+  const { clampSettings, defaultSettingsForPlaylist, validateClientSettings, roundOptions, helpTimerOptions, loadPrivateSettings, savePrivateSettings } = await import('../src/lib/roomSettings.js');
+  assert.equal(defaultSettingsForPlaylist(6).rounds, 6);
+  assert.equal(defaultSettingsForPlaylist(250).rounds, 10);
+  assert.equal(clampSettings({ rounds: 20, roundDuration: 15, helpTimerSeconds: 12, maxPlayers: 16 }, 6).rounds, 6);
+  assert.equal(clampSettings({ rounds: 10, roundDuration: 15, helpTimerSeconds: 12 }, 50).helpTimerSeconds, 12);
+  assert.match(validateClientSettings({ rounds: 7, roundDuration: 30, helpTimerSeconds: 6, maxPlayers: 8 }, { maxRounds: 6 }), /between 1 and 6/);
+  assert.match(validateClientSettings({ rounds: 5, roundDuration: 10, helpTimerSeconds: 10, maxPlayers: 8 }, { maxRounds: 50 }), /before the round ends/);
+  assert.deepEqual(roundOptions(6), [3, 5, 6]);
+  assert.deepEqual(helpTimerOptions(10), [3, 4, 5, 6, 8]);
+});
+
+test('host settings are remembered locally and can be reset', async () => {
+  const store = new Map();
+  globalThis.window = { localStorage: {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: key => store.delete(key)
+  } };
+  const { savePrivateSettings, loadPrivateSettings, DEFAULT_PRIVATE_SETTINGS } = await import('../src/lib/roomSettings.js');
+  savePrivateSettings({ ...DEFAULT_PRIVATE_SETTINGS, rounds: 8, roundDuration: 20, helpTimerSeconds: 5, hintsEnabled: false });
+  const loaded = loadPrivateSettings();
+  assert.equal(loaded.rounds, 8);
+  assert.equal(loaded.roundDuration, 20);
+  assert.equal(loaded.hintsEnabled, false);
+  store.set('blindtest_private_settings', '{broken');
+  assert.deepEqual(loadPrivateSettings(), DEFAULT_PRIVATE_SETTINGS);
+  delete globalThis.window;
+});

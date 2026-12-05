@@ -33,6 +33,7 @@ export function SocketProvider({ children }) {
   const [gameEndedData, setGameEndedData] = useState(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [pendingAction, setPendingAction] = useState('');
 
   const reset = () => {
     currentRoomRef.current = null;
@@ -41,7 +42,7 @@ export function SocketProvider({ children }) {
     setMyPlayerState(emptyPlayer); setLastFeedback(null); setChatMessages([]);
     setRemainingTime(30); setRevealRemaining(0);
   };
-  const finishRequest = () => { clearTimeout(pendingTimer.current); setPending(false); };
+  const finishRequest = () => { clearTimeout(pendingTimer.current); setPending(false); setPendingAction(''); };
 
   const setRoom = room => {
     currentRoomRef.current = room;
@@ -127,6 +128,15 @@ export function SocketProvider({ children }) {
       if (room.myState) setMyPlayerState(room.myState);
     });
     socket.on('leaderboard_update', ({ leaderboard }) => setLeaderboard(leaderboard));
+    socket.on('settings_updated', ({ settings }) => {
+      finishRequest();
+      setCurrentRoom(previous => {
+        if (!previous) return previous;
+        const next = { ...previous, settings, totalTracks: settings.rounds, maxPlayers: settings.maxPlayers };
+        currentRoomRef.current = next;
+        return next;
+      });
+    });
     socket.on('chat_message', msg => setChatMessages(prev => [...prev.slice(-79), msg]));
     socket.on('countdown_started', ({ countdown, roomState }) => {
       finishRequest(); setGameStatus('COUNTDOWN'); setCountdown(countdown);
@@ -204,8 +214,9 @@ export function SocketProvider({ children }) {
   const request = (event, data) => {
     if (pending || !socketRef.current?.connected) return;
     setError(''); setPending(true); emit(event, data);
+    setPendingAction(event);
     clearTimeout(pendingTimer.current);
-    pendingTimer.current = setTimeout(() => { setPending(false); setError('That took too long. Please try again.'); }, 10000);
+    pendingTimer.current = setTimeout(() => { setPending(false); setPendingAction(''); setError('That took too long. Please try again.'); }, 10000);
   };
 
   const leaveRoom = () => {
@@ -231,11 +242,11 @@ export function SocketProvider({ children }) {
     return data;
   };
 
-  const importPlaylist = async ({ name, text, tracks }) => {
+  const importPlaylist = async ({ name, text, tracks }, onProgress = () => {}) => {
     const response = await fetch(`${serverUrl}/api/playlists/import`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ name, text, tracks, guestId })
+      body: JSON.stringify({ name, text, tracks, guestId, async: true })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -245,21 +256,52 @@ export function SocketProvider({ children }) {
       error.status = response.status;
       throw error;
     }
-    return data;
+    if (!data.jobId) return data;
+
+    onProgress?.({ processed: 0, total: 0, playable: 0 });
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < 150_000) {
+      await new Promise(resolve => setTimeout(resolve, 450));
+      const statusResponse = await fetch(`${serverUrl}/api/imports/${encodeURIComponent(data.jobId)}`, {
+        headers: { accept: 'application/json' }
+      });
+      const job = await statusResponse.json().catch(() => ({}));
+      if (!statusResponse.ok) {
+        const error = new Error(job.error || 'The import job is no longer available.');
+        error.code = job.code || 'job_not_found';
+        error.status = statusResponse.status;
+        throw error;
+      }
+      if (job.progress) onProgress?.(job.progress);
+      if (job.status === 'done') return job.result;
+      if (job.status === 'error') {
+        const error = new Error(job.error?.error || job.error?.message || 'The playlist could not be imported.');
+        error.code = job.error?.code || 'import_failed';
+        error.details = job.error || null;
+        error.status = job.error?.status || 422;
+        throw error;
+      }
+    }
+    const error = new Error('The import is taking too long. Try a smaller playlist.');
+    error.code = 'import_timeout';
+    throw error;
   };
 
   const startGame = () => request('start_game');
   const joinRoom = (roomId, nickname, avatar) => request('join_room', { roomId, nickname, avatar });
   const joinByCode = (code, nickname, avatar) => request('join_room', { code, nickname, avatar });
-  const createRoom = (name, playlistId, nickname, avatar) => request('create_room', {
-    name, playlistId, nickname, avatar, guestId
+  const createRoom = (name, playlistId, nickname, avatar, settings) => request('create_room', {
+    name, playlistId, nickname, avatar, settings, guestId
   });
+  const updateRoomSettings = settings => request('update_room_settings', { settings });
+  const resetRoomSettings = () => request('reset_room_settings');
 
   return <SocketContext.Provider value={{
     socket: socketRef.current, connected, reconnecting, resuming, rooms, currentRoom, gameStatus, countdown, remainingTime,
     revealRemaining, roundData, roundCue, revealedTrack, leaderboard, myPlayerState, chatMessages,
-    lastFeedback, gameEndedData, error, pending, clearError: () => setError(''),
+    lastFeedback, gameEndedData, error, pending, pendingAction, clearError: () => setError(''),
     guestId, joinRoom, joinByCode, createRoom, leaveRoom, startGame,
+    updateRoomSettings, resetRoomSettings,
     submitGuess: guess => emit('submit_guess', { guess }),
     sendChatMessage: text => emit('send_chat_message', { text }),
     passRound: () => emit('pass_round'), nextRound: () => emit('next_round'),

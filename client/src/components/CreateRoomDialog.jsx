@@ -1,7 +1,19 @@
-import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, Check, FileText, Loader2, Music2, Search, Sparkles, Upload, X } from 'lucide-react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { AlertCircle, ArrowRight, Check, FileText, Loader2, Music2, Search, Settings2, Sparkles, Upload, X } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { nicknameError } from '../lib/identity';
+import {
+  DEFAULT_PRIVATE_SETTINGS,
+  clampSettings,
+  defaultSettingsForPlaylist,
+  loadPrivateSettings,
+  maxRoundsForPlaylist,
+  savePrivateSettings,
+  settingsChips,
+  validateClientSettings
+} from '../lib/roomSettings';
+import { RoomSettingsFields } from './RoomSettingsFields';
+import { lockDialogScroll, unlockDialogScroll } from '../lib/dialog';
 
 export const BUILT_IN_OPTIONS = [
   { id: 'rap_us', title: 'Rap US', subtitle: 'Classics & current', theme: 'rap' },
@@ -32,6 +44,8 @@ function Summary({ summary }) {
     ['No preview', summary.unavailable],
     ['Duplicates', summary.duplicatesRemoved]
   ];
+  if (summary.checked !== undefined) items.push(['Checked', summary.checked]);
+  if (summary.notChecked > 0) items.push(['Not checked', summary.notChecked]);
   return <div className="import-summary" aria-label="Import summary">
     {items.map(([label, value]) => <div key={label} className={label === 'Playable' ? 'summary-playable' : ''}><strong>{value ?? 0}</strong><span>{label}</span></div>)}
   </div>;
@@ -47,20 +61,28 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const [importName, setImportName] = useState('');
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState(null);
+  const [dragging, setDragging] = useState(false);
   const [importError, setImportError] = useState('');
   const [importErrorDetails, setImportErrorDetails] = useState(null);
   const [imported, setImported] = useState(null);
   const [filter, setFilter] = useState('');
   const [touched, setTouched] = useState(false);
+  const [settings, setSettings] = useState(loadPrivateSettings);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
 
   useImperativeHandle(ref, () => ({
     open() {
       setTouched(false);
+      lockDialogScroll();
       dialog.current?.showModal();
       requestAnimationFrame(() => { roomInput.current?.focus(); roomInput.current?.select(); });
     },
     close() { dialog.current?.close(); }
   }));
+
+  useEffect(() => () => unlockDialogScroll(), []);
 
   const resetImport = () => {
     setImported(null); setImportError(''); setImportErrorDetails(null); setFilter('');
@@ -71,24 +93,27 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const runImport = async event => {
     event.preventDefault();
     if (importing || !importText.trim()) return;
-    setImporting(true); setImportError(''); setImportErrorDetails(null); setImported(null);
+    setImporting(true); setImportError(''); setImportErrorDetails(null); setImported(null); setImportProgress(null);
     try {
-      const result = await importPlaylist({ name: importName.trim() || `${nickname || 'Host'}'s playlist`, text: importText });
+      const result = await importPlaylist(
+        { name: importName.trim() || `${nickname || 'Host'}'s playlist`, text: importText },
+        progress => setImportProgress(progress)
+      );
       setImported(result.playlist);
       setSelected('import');
     } catch (error) {
       setImportError(error.message || 'The playlist could not be imported.');
       setImportErrorDetails(error.details || null);
     } finally {
-      setImporting(false);
+      setImporting(false); setImportProgress(null);
     }
   };
 
   const chooseFile = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 1_000_000) {
-      setImportError('That file is too large. Use a text or CSV file under 1 MB.');
+    if (file.size > 2_000_000) {
+      setImportError('That file is too large. Use a text or CSV file under 2 MB.');
       event.target.value = '';
       return;
     }
@@ -103,12 +128,34 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
     }
   };
 
+  const dropFile = async event => {
+    event.preventDefault();
+    setDragging(false);
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    if (file.size > 2_000_000) {
+      setImportError('That file is too large. Use a text or CSV file under 2 MB.');
+      return;
+    }
+    try {
+      const text = await fileText(file);
+      changeText(text);
+      if (!importName) setImportName(file.name.replace(/\.[^.]+$/, '').slice(0, 60));
+    } catch (error) {
+      setImportError(error.message);
+    }
+  };
+
   const submit = event => {
     event.preventDefault();
     setTouched(true);
     const playlistId = selected === 'import' ? imported?.id : selected;
+    const validation = validateClientSettings(effectiveSettings, { maxRounds, currentPlayers: 1 });
+    if (validation) { setSettingsError(validation); setShowSettings(true); return; }
+    setSettingsError('');
     if (!playlistId || nicknameError(nickname) || !roomName.trim() || pending) return;
-    createRoom(roomName.trim(), playlistId, nickname.trim(), avatar);
+    savePrivateSettings(effectiveSettings);
+    createRoom(roomName.trim(), playlistId, nickname.trim(), avatar, effectiveSettings);
     dialog.current?.close();
   };
 
@@ -118,7 +165,18 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
     !filter.trim() || `${track.artist} ${track.title}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())
   ).slice(0, 40) || [];
 
-  return <dialog ref={dialog} className="room-dialog create-room-dialog" aria-labelledby="create-room-title" onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
+  const selectedRoom = rooms.find(candidate => candidate.playlistId === selected && candidate.isDefault);
+  const playlistTrackCount = selected === 'import'
+    ? (imported?.summary?.playable || imported?.tracks?.length || DEFAULT_PRIVATE_SETTINGS.rounds)
+    : (selectedRoom?.totalCatalogTracks || 250);
+  const maxRounds = maxRoundsForPlaylist(playlistTrackCount);
+  const effectiveSettings = clampSettings(settings, maxRounds);
+
+  useEffect(() => {
+    setSettings(previous => clampSettings(previous, maxRounds));
+  }, [maxRounds]);
+
+  return <dialog ref={dialog} className="room-dialog create-room-dialog" aria-labelledby="create-room-title" onClose={unlockDialogScroll} onClick={event => { if (event.target === dialog.current) dialog.current.close(); }}>
     <form onSubmit={submit}>
       <div className="section-heading"><div><span className="eyebrow">NEW PRIVATE ROOM</span><h2 id="create-room-title">Make it a music night.</h2></div><button type="button" className="icon-button" data-slot="dialog-close" aria-label="Close create room" onClick={() => dialog.current.close()}><X size={20} /></button></div>
       <p className="dialog-lead">Choose a playlist, share one link, and start when everyone is in. Rooms are unlisted and invitation-only.</p>
@@ -148,6 +206,12 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
       {selected === 'import' && <section className="import-panel" aria-labelledby="import-heading">
         <div className="import-panel-heading"><div><span className="eyebrow">CUSTOM TRACK LIST</span><h3 id="import-heading">Bring your own songs</h3></div>{imported && <span className="import-ready"><Check size={13} />Ready</span>}</div>
         <p className="import-help">One song per line as <code>Artist - Title</code>, or a CSV with <code>Track Name</code> and <code>Artist Name(s)</code> columns. We validate each track against licensed 30-second previews.</p>
+        <div className={`import-dropzone ${dragging ? 'is-dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={dropFile}>
+          <FileText size={18} />
+          <div><strong>Drop an Exportify CSV here</strong><span>…or paste a track list below. Exportify column names are detected automatically.</span></div>
+          <button type="button" className="button secondary" onClick={() => fileInput.current?.click()}><Upload size={15} />Choose file</button>
+          <input ref={fileInput} type="file" accept=".csv,.txt,text/csv,text/plain" onChange={chooseFile} hidden />
+        </div>
         <div className="import-name-row">
           <label htmlFor="import-name">Playlist name</label>
           <input id="import-name" value={importName} onChange={event => setImportName(event.target.value)} maxLength={60} placeholder="My Friday mix" />
@@ -155,22 +219,44 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
         <label htmlFor="import-tracks">Track list</label>
         <textarea id="import-tracks" value={importText} onChange={event => changeText(event.target.value)} rows={6} placeholder={'Daft Punk - One More Time\nNelly - Hot in Herre\n...'} spellCheck={false} />
         <div className="import-actions">
-          <button type="button" className="button secondary" onClick={() => fileInput.current?.click()}><FileText size={15} />Choose CSV or TXT</button>
-          <input ref={fileInput} type="file" accept=".csv,.txt,text/csv,text/plain" onChange={chooseFile} hidden />
           <button type="button" className="button secondary" onClick={runImport} disabled={importing || !importText.trim()}>{importing ? <><Loader2 className="spin" size={15} />Checking previews…</> : <><Sparkles size={15} />Validate tracks</>}</button>
         </div>
-        {importing && <div className="import-progress" role="status"><span className="import-progress-track"><i /></span><span>Matching each song to a playable 30-second preview. Larger lists can take a moment.</span></div>}
+        {importing && <div className="import-progress" role="status">
+          <span className="import-progress-track"><i style={{ width: importProgress?.total ? `${Math.max(4, Math.round((importProgress.processed / importProgress.total) * 100))}%` : '38%' }} /></span>
+          <span>{importProgress?.processed ? `Checked ${importProgress.processed} of ${importProgress.total}${importProgress.playable ? ` · ${importProgress.playable} playable` : ''}` : 'Parsing the list and preparing preview checks. Large playlists are sampled across the whole list.'}</span>
+        </div>}
         {importError && <div className="import-error" role="alert"><AlertCircle size={16} /><div><strong>Import failed</strong><p>{importError}</p><span>Adjust the list or choose one of the built-in playlists above.</span>{importErrorDetails?.summary && <Summary summary={importErrorDetails.summary} />}</div></div>}
         {imported && <>
           <Summary summary={imported.summary} />
+          {imported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {imported.summary.checked} tracks and stopped after finding enough playable previews. {imported.summary.notChecked} entries were not checked.</p>}
           {imported.tracks?.length > 0 && <div className="import-tracks-preview">
             <div className="import-tracks-tools"><strong>{imported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
             <ul>{visibleTracks.map(track => <li key={track.id}><span className="import-track-art">{track.artworkUrl ? <img src={track.artworkUrl} alt="" loading="lazy" /> : <Music2 size={13} />}</span><span><strong>{track.title}</strong><small>{track.artist}{track.year ? ` · ${track.year}` : ''}</small></span></li>)}</ul>
             {imported.tracks.length > visibleTracks.length && <p className="import-more">Showing {visibleTracks.length} of {imported.tracks.length} tracks.</p>}
           </div>}
         </>}
-        <details className="import-policy"><summary>Why is there no Spotify import?</summary><p>Spotify's Developer Policy (effective 15 May 2025) prohibits games, including trivia quizzes, and new API apps no longer receive 30-second preview URLs. Blindtest does not fake that integration. Playback uses Apple's licensed 30-second preview catalog, so any independently supplied track list works without a Spotify account.</p></details>
+        <details className="import-policy"><summary>Importing from Spotify</summary><p>Direct Spotify login is not available: Spotify's Developer Policy prohibits games, including trivia quizzes, and that applies even to metadata-only use. Export the playlist with <a href="https://github.com/watsonbox/exportify" target="_blank" rel="noreferrer">Exportify</a>, then drop its CSV here. Importing your own exported file is the compliant path; playback still uses Apple's licensed previews.</p></details>
       </section>}
+
+      <section className="create-settings" aria-labelledby="create-settings-heading">
+        <div className="create-settings-heading">
+          <div><span className="eyebrow">GAME SETTINGS</span><h3 id="create-settings-heading">Shape the game</h3></div>
+          <button type="button" className="text-button" aria-expanded={showSettings} onClick={() => setShowSettings(value => !value)}><Settings2 size={14} />{showSettings ? 'Hide options' : 'Customize'}</button>
+        </div>
+        <div className="settings-chips" aria-label="Current game settings">
+          {settingsChips(effectiveSettings).map(chip => <span key={chip.key}>{chip.label}</span>)}
+        </div>
+        {showSettings && <RoomSettingsFields
+          settings={effectiveSettings}
+          onChange={value => { setSettings(value); setSettingsError(''); }}
+          maxRounds={maxRounds}
+          maxPlayers={16}
+          currentPlayers={1}
+          disabled={pending}
+          onReset={() => { setSettings(defaultSettingsForPlaylist(maxRounds)); setSettingsError(''); }}
+        />}
+        {settingsError && <p className="field-error" role="alert">{settingsError}</p>}
+      </section>
 
       {!nameIsValid && <p className="field-error">{nicknameError(nickname)}</p>}
       {touched && selected === 'import' && !imported && <p className="field-error">Validate a track list before creating the room.</p>}

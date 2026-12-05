@@ -75,17 +75,10 @@ export default function Lobby({ nickname, setNickname, avatar, setAvatar }) {
             </div>
           </div>
 
-          <div className="scoring-preview" aria-label="How scoring works">
-            <div className="scoring-title"><span className="eyebrow">HOW POINTS LAND</span><small>Faster answers score more</small></div>
-            <div className="score-row"><span><i />Artist found</span><strong>up to 750</strong></div>
-            <div className="score-row"><span><i />Title found</span><strong>up to 1,000</strong></div>
-            <div className="score-row bonus"><span><i />Both completed</span><strong>+250</strong></div>
-          </div>
-
           <div className="player-card">
             <div className="player-card-heading">
               <div>
-                <span className="eyebrow">YOUR PLAYER</span>
+                <span className="eyebrow">PLAYERS</span>
                 <h2>{nameError ? 'Pick a nickname first.' : 'Ready when you are.'}</h2>
               </div>
               <span className={'connection-state ' + (connected ? 'online' : '')}><i />{connected ? 'Online' : 'Connecting'}</span>
@@ -110,6 +103,13 @@ export default function Lobby({ nickname, setNickname, avatar, setAvatar }) {
               {AVATAR_OPTIONS.map(item => <button type="button" className={'avatar-choice ' + (avatar === item.id ? 'selected' : '')} data-slot="avatar-option" key={item.id} aria-label={item.label} aria-pressed={avatar === item.id} onClick={() => { setAvatar(item.id); setShowAvatars(false); }}><item.icon size={22} /></button>)}
             </div>}
           </div>
+          <div className="scoring-preview" aria-label="How scoring works">
+            <div className="scoring-title"><span className="eyebrow">HOW POINTS LAND</span><small>Faster answers score more</small></div>
+            <div className="score-row"><span><i />Artist found</span><strong>up to 750</strong></div>
+            <div className="score-row"><span><i />Title found</span><strong>up to 1,000</strong></div>
+            <div className="score-row bonus"><span><i />Both completed</span><strong>+250</strong></div>
+          </div>
+
         </section>
 
         <div className="lobby-catalog">
