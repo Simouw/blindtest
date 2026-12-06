@@ -736,3 +736,10 @@ svg[data-muted="true"] .sound-wave { opacity: 0; }
   .spotify-playlists { grid-template-columns: 1fr; max-height: 220px; }
   .spotify-connected { align-items: flex-start; flex-direction: column; }
 }
+
+.preparing-content { width: min(520px, 100%); display: grid; justify-items: center; gap: 8px; }
+.preparing-icon { margin-bottom: 8px; color: var(--text-dim); }
+.preparing-content h2 { font-size: clamp(26px, 4vw, 38px); }
+.preparing-content > p:last-of-type { max-width: 440px; }
+.preparing-meter { width: min(320px, 100%); height: 3px; overflow: hidden; margin-top: 12px; border-radius: 2px; background: var(--surface-3); }
+.preparing-meter i { display: block; height: 100%; border-radius: inherit; background: var(--text); transition: width .3s var(--ease-settle); }

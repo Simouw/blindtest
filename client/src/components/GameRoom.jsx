@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Link, Music2, Play, SkipForward, Trophy, Volume2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Link, Loader2, Music2, Play, SkipForward, Trophy, Volume2 } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import AudioPlayer from './AudioPlayer';
 import VolumeControl from './VolumeControl';
@@ -24,7 +24,7 @@ function RoundProgress({ current, total, status }) {
 export default function GameRoom() {
   const { currentRoom, gameStatus, countdown, remainingTime, revealRemaining, roundData, roundCue, revealedTrack, leaderboard,
     myPlayerState, chatMessages, lastFeedback, gameEndedData, leaveRoom, startGame, submitGuess,
-    sendChatMessage, socket, connected, pending, pendingAction, passRound, nextRound, updateRoomSettings } = useSocket();
+    sendChatMessage, socket, connected, pending, pendingAction, preparation, passRound, nextRound, updateRoomSettings } = useSocket();
   const [volume, setVolume] = useState(() => {
     const saved = Number(localStorage.getItem('blindtest_volume') ?? 0.8);
     return Number.isFinite(saved) ? Math.max(0, Math.min(1, saved)) : 0.8;
@@ -51,6 +51,7 @@ export default function GameRoom() {
   const playing = gameStatus === 'PLAYING';
   const revealing = gameStatus === 'REVEALING';
   const waiting = gameStatus === 'LOBBY';
+  const preparing = gameStatus === 'PREPARING';
   const ended = gameStatus === 'ENDED';
   const me = leaderboard.find(player => player.id === myPlayerId);
   const allFound = myPlayerState.foundArtist && myPlayerState.foundTitle;
@@ -91,7 +92,7 @@ export default function GameRoom() {
       <div className="game-main">
         <section className={'play-stage stage-' + gameStatus.toLowerCase()} data-warning={playing && warningAt ? 'true' : undefined} aria-label="Music quiz">
           <div className="stage-topline">
-            <div className="stage-meta"><span>{waiting ? 'Ready to play' : ended ? 'Session complete' : `Round ${roundNumber} of ${totalRounds}`}</span><strong>{(me?.score || 0).toLocaleString()} <small>pts</small></strong></div>
+            <div className="stage-meta"><span>{preparing ? 'Preparing songs' : waiting ? 'Ready to play' : ended ? 'Session complete' : `Round ${roundNumber} of ${totalRounds}`}</span><strong>{(me?.score || 0).toLocaleString()} <small>pts</small></strong></div>
             <RoundProgress current={roundNumber} total={totalRounds} status={gameStatus} />
           </div>
 
@@ -111,6 +112,14 @@ export default function GameRoom() {
                 {isHost ? <button className="button primary large" data-slot="button" disabled={!connected || pending} onClick={begin}><Play size={17} fill="currentColor" />{pendingAction === 'start_game' ? 'Starting…' : 'Start the game'}</button> : <p className="host-note">{host?.connected === false ? 'The host is reconnecting…' : `Waiting for ${host?.nickname || 'the host'} to start.`}</p>}
                 <button className="text-button" data-slot="button" data-variant="ghost" onClick={() => { audio.current?.checkSound(); setSoundChecked(true); }}><Volume2 size={16} />{soundChecked ? 'Test again' : 'Test music sound'}</button>
               </div>
+            </div>}
+
+            {preparing && <div className="preparing-content" role="status" aria-live="polite">
+              <Loader2 className="spin preparing-icon" size={28} />
+              <p className="eyebrow">PREPARING THE NEXT GAME</p>
+              <h2>{preparation?.target ? `${preparation.resolved || 0} of ${preparation.target} songs ready.` : 'Choosing songs.'}</h2>
+              <p>Resolving the 30-second previews for the songs selected from your full playlist. This can take a few seconds.</p>
+              <div className="preparing-meter" aria-hidden="true"><i style={{ width: preparation?.target ? `${Math.max(6, Math.min(100, Math.round(((preparation.resolved || 0) / preparation.target) * 100)))}%` : '18%' }} /></div>
             </div>}
 
             {gameStatus === 'COUNTDOWN' && <div className="ready-content" role="status">

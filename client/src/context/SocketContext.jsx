@@ -32,6 +32,7 @@ export function SocketProvider({ children }) {
   const [lastFeedback, setLastFeedback] = useState(null);
   const [gameEndedData, setGameEndedData] = useState(null);
   const [error, setError] = useState('');
+  const [preparation, setPreparation] = useState(null);
   const [pending, setPending] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
   const [spotifySession, setSpotifySession] = useState(() => {
@@ -45,7 +46,7 @@ export function SocketProvider({ children }) {
     setCurrentRoom(null); setGameStatus('LOBBY'); setRoundData(null); setRoundCue(null);
     setRevealedTrack(null); setGameEndedData(null); setCountdown(null);
     setMyPlayerState(emptyPlayer); setLastFeedback(null); setChatMessages([]);
-    setRemainingTime(30); setRevealRemaining(0);
+    setRemainingTime(30); setRevealRemaining(0); setPreparation(null);
   };
   const finishRequest = () => { clearTimeout(pendingTimer.current); setPending(false); setPendingAction(''); };
 
@@ -97,7 +98,7 @@ export function SocketProvider({ children }) {
 
     socket.on('rooms_list', setRooms);
 
-    const reportError = ({ message }) => { finishRequest(); setResuming(false); setError(message); };
+    const reportError = ({ message }) => { finishRequest(); setPreparation(null); setResuming(false); setError(message); };
     socket.on('game_error', reportError);
     socket.on('error', reportError);
 
@@ -131,6 +132,11 @@ export function SocketProvider({ children }) {
     socket.on('room_update', room => {
       setRoom(room); setGameStatus(room.status); setLeaderboard(room.leaderboard || []);
       if (room.myState) setMyPlayerState(room.myState);
+      if (room.preparation) setPreparation(room.preparation);
+      else if (room.status !== 'PREPARING') setPreparation(null);
+    });
+    socket.on('game_preparing', data => {
+      setGameStatus('PREPARING'); setPreparation(data); setError('');
     });
     socket.on('leaderboard_update', ({ leaderboard }) => setLeaderboard(leaderboard));
     socket.on('settings_updated', ({ settings }) => {
@@ -144,7 +150,7 @@ export function SocketProvider({ children }) {
     });
     socket.on('chat_message', msg => setChatMessages(prev => [...prev.slice(-79), msg]));
     socket.on('countdown_started', ({ countdown, roomState }) => {
-      finishRequest(); setGameStatus('COUNTDOWN'); setCountdown(countdown);
+      finishRequest(); setPreparation(null); setGameStatus('COUNTDOWN'); setCountdown(countdown);
       setGameEndedData(null); setRevealedTrack(null); setRoundData(null); setLastFeedback(null);
       setMyPlayerState(emptyPlayer);
       if (roomState) {
@@ -160,6 +166,7 @@ export function SocketProvider({ children }) {
     });
     socket.on('countdown_tick', ({ countdown }) => setCountdown(countdown));
     socket.on('round_started', data => {
+      setPreparation(null);
       setGameStatus('PLAYING'); setCountdown(null); setRoundData(data);
       setRoundCue(data.cue || null);
       setRemainingTime(data.remaining ?? data.duration); setRevealedTrack(null); setLastFeedback(null);
@@ -182,6 +189,7 @@ export function SocketProvider({ children }) {
       setCurrentRoom(previous => previous ? { ...previous, status: 'REVEALING' } : previous);
     });
     socket.on('game_ended', data => {
+      setPreparation(null);
       setGameStatus('ENDED'); setGameEndedData(data); setLeaderboard(data.leaderboard || []);
       setRoundData(null);
       setCurrentRoom(previous => {
@@ -216,12 +224,12 @@ export function SocketProvider({ children }) {
     if (!socketRef.current?.connected) return false;
     socketRef.current.emit(event, data); return true;
   };
-  const request = (event, data) => {
+  const request = (event, data, timeoutMs = 10000) => {
     if (pending || !socketRef.current?.connected) return;
     setError(''); setPending(true); emit(event, data);
     setPendingAction(event);
     clearTimeout(pendingTimer.current);
-    pendingTimer.current = setTimeout(() => { setPending(false); setPendingAction(''); setError('That took too long. Please try again.'); }, 10000);
+    pendingTimer.current = setTimeout(() => { setPending(false); setPendingAction(''); setError('That took too long. Please try again.'); }, timeoutMs);
   };
 
   const leaveRoom = () => {
@@ -350,7 +358,7 @@ export function SocketProvider({ children }) {
     setSpotifySession(null);
   };
 
-  const startGame = () => request('start_game');
+  const startGame = () => request('start_game', undefined, 120000);
   const joinRoom = (roomId, nickname, avatar) => request('join_room', { roomId, nickname, avatar });
   const joinByCode = (code, nickname, avatar) => request('join_room', { code, nickname, avatar });
   const createRoom = (name, playlistId, nickname, avatar, settings) => request('create_room', {
@@ -362,7 +370,7 @@ export function SocketProvider({ children }) {
   return <SocketContext.Provider value={{
     socket: socketRef.current, connected, reconnecting, resuming, rooms, currentRoom, gameStatus, countdown, remainingTime,
     revealRemaining, roundData, roundCue, revealedTrack, leaderboard, myPlayerState, chatMessages,
-    lastFeedback, gameEndedData, error, pending, pendingAction, clearError: () => setError(''),
+    lastFeedback, gameEndedData, error, pending, pendingAction, preparation, clearError: () => setError(''),
     guestId, joinRoom, joinByCode, createRoom, leaveRoom, startGame,
     updateRoomSettings, resetRoomSettings,
     spotifySession, spotifyStatus, spotifyPlaylists, importSpotifyPlaylist, disconnectSpotify,

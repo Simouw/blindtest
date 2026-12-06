@@ -18,6 +18,7 @@ function statusCopy(info) {
   if (!info) return '';
   if (info.status === 'LOBBY') return 'Waiting for players';
   if (info.status === 'COUNTDOWN') return 'Starting now';
+  if (info.status === 'PREPARING') return 'Preparing songs';
   if (info.status === 'PLAYING' || info.status === 'REVEALING') return 'Game in progress';
   if (info.status === 'ENDED') return 'Game finished';
   return 'Closed';

@@ -41,15 +41,15 @@ function fileText(file) {
 function Summary({ summary }) {
   if (!summary) return null;
   const items = [
-    ['Found', summary.discovered],
-    ['Playable', summary.playable],
+    ['Tracks', summary.unique ?? summary.discovered],
+    ['Ready now', summary.playable],
     ['No preview', summary.unavailable],
     ['Duplicates', summary.duplicatesRemoved]
   ];
   if (summary.checked !== undefined) items.push(['Checked', summary.checked]);
   if (summary.notChecked > 0) items.push(['Not checked', summary.notChecked]);
   return <div className="import-summary" aria-label="Import summary">
-    {items.map(([label, value]) => <div key={label} className={label === 'Playable' ? 'summary-playable' : ''}><strong>{value ?? 0}</strong><span>{label}</span></div>)}
+    {items.map(([label, value]) => <div key={label} className={label === 'Ready now' ? 'summary-playable' : ''}><strong>{value ?? 0}</strong><span>{label}</span></div>)}
   </div>;
 }
 
@@ -184,7 +184,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
 
   const selectedRoom = rooms.find(candidate => candidate.playlistId === selected && candidate.isDefault);
   const playlistTrackCount = ['import', 'spotify'].includes(selected)
-    ? (activeImported?.summary?.playable || activeImported?.tracks?.length || SETTINGS_LIMITS.rounds.max)
+    ? (activeImported?.summary?.unique || activeImported?.summary?.playable || activeImported?.tracks?.length || SETTINGS_LIMITS.rounds.max)
     : (selectedRoom?.totalCatalogTracks || 250);
   const maxRounds = maxRoundsForPlaylist(playlistTrackCount);
   const effectiveSettings = clampSettings(settings, maxRounds);
@@ -248,6 +248,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
         />
         {activeImported && <>
           <Summary summary={activeImported.summary} />
+          {activeImported.summary?.unique > activeImported.summary?.playable && <p className="import-more">{activeImported.summary.unique} tracks in this playlist · {activeImported.summary.playable} previews ready now. More previews are fetched when a game starts.</p>}
           {spotifyMeta?.truncated && <p className="import-more">Spotify reported {spotifyMeta.sourceTrackCount} tracks; sampled {spotifyMeta.fetchedTracks} metadata entries to keep the import bounded.</p>}
           {activeImported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {activeImported.summary.checked} tracks and stopped after finding enough playable previews. {activeImported.summary.notChecked} entries were not checked.</p>}
           {activeImported.tracks?.length > 0 && <div className="import-tracks-preview">
@@ -283,6 +284,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
         {importError && <div className="import-error" role="alert"><AlertCircle size={16} /><div><strong>Import failed</strong><p>{importError}</p><span>Adjust the list or choose one of the built-in playlists above.</span>{importErrorDetails?.summary && <Summary summary={importErrorDetails.summary} />}</div></div>}
         {activeImported && <>
           <Summary summary={activeImported.summary} />
+          {activeImported.summary?.unique > activeImported.summary?.playable && <p className="import-more">{activeImported.summary.unique} tracks in this playlist · {activeImported.summary.playable} previews ready now. More previews are fetched when a game starts.</p>}
           {activeImported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {activeImported.summary.checked} tracks and stopped after finding enough playable previews. {activeImported.summary.notChecked} entries were not checked.</p>}
           {activeImported.tracks?.length > 0 && <div className="import-tracks-preview">
             <div className="import-tracks-tools"><strong>{activeImported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
