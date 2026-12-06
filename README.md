@@ -157,7 +157,7 @@ import is rejected with a clear summary if fewer survive.
 
 Large playlists are bounded and sampled rather than blindly walked:
 
-- up to **2,000** track metadata entries (`MAX_IMPORT_ENTRIES`);
+- up to **10,000** track metadata entries (`MAX_IMPORT_ENTRIES`);
 - an initial preview pool of roughly **2 × selected rounds**, capped by
   `MAX_IMPORT_TRACKS` (60 by default);
 - at most **`MAX_IMPORT_CHECKS`** initial preview checks, with small batches,
@@ -284,7 +284,7 @@ npm run client   # frontend only
 | `MAX_PLAYERS_PER_ROOM` | server | `16` | Hard capacity ceiling for private rooms |
 | `MAX_IMPORT_TRACKS` | server | `60` | Initial playable preview pool (5–200) |
 | `MAX_IMPORT_CHECKS` | server | `180` | Maximum iTunes preview lookups per import |
-| `MAX_IMPORT_ENTRIES` | server | `2000` | Maximum CSV/plain entries accepted |
+| `MAX_IMPORT_ENTRIES` | server | `10000` | Maximum CSV/plain entries accepted |
 | `IMPORT_RATE_LIMIT` | server | `12` | Imports per IP per hour |
 | `CREATE_ROOM_RATE_LIMIT` | server | `15` | Room creations per IP per 10 min |
 | `JOIN_RATE_LIMIT` | server | `60` | Join attempts per IP per minute |

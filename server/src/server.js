@@ -96,7 +96,7 @@ export function createBlindtestServer({
     allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
     maxAge: 86400
   }));
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   const registry = playlistRegistry || new PlaylistRegistry();
   const gameManager = new GameManager(io, { ...gameManagerOptions, playlistRegistry: registry });
@@ -108,7 +108,7 @@ export function createBlindtestServer({
   const spotify = spotifyService || new SpotifyService({ fetchImpl });
   const maxImportTracks = Math.max(MIN_PLAYABLE_TRACKS, Math.min(200, envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS)));
   const maxImportChecks = Math.max(maxImportTracks, Math.min(1000, envInt('MAX_IMPORT_CHECKS', 180)));
-  const maxImportEntries = Math.max(100, Math.min(5000, envInt('MAX_IMPORT_ENTRIES', MAX_IMPORT_ENTRIES)));
+  const maxImportEntries = Math.max(100, Math.min(20000, envInt('MAX_IMPORT_ENTRIES', MAX_IMPORT_ENTRIES)));
   const importJobs = new ImportJobStore();
 
   async function performImport(body, onProgress = () => {}) {
@@ -223,11 +223,17 @@ export function createBlindtestServer({
     }
 
     const body = req.body || {};
-    if (typeof body.text === 'string' && body.text.length > 1_500_000) {
-      return res.status(413).json({ error: 'That track list is too large.', code: 'payload_too_large' });
+    if (typeof body.text === 'string' && body.text.length > 8_000_000) {
+      return res.status(413).json({
+        error: `That track list is too large. The limit is ${maxImportEntries.toLocaleString()} entries or 8 MB of CSV text.`,
+        code: 'payload_too_large'
+      });
     }
     if (Array.isArray(body.tracks) && body.tracks.length > maxImportEntries) {
-      return res.status(413).json({ error: 'That track list is too large.', code: 'payload_too_large' });
+      return res.status(413).json({
+        error: `That track list is too large. The limit is ${maxImportEntries.toLocaleString()} entries.`,
+        code: 'payload_too_large'
+      });
     }
 
     if (body.async === true) {

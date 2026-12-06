@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrackList, PlaylistImportError } from '../src/import/parsePlaylist.js';import { createPreviewResolver, resolvePlaylistPreviews } from '../src/import/itunes.js';
+import { parseTrackList, PlaylistImportError, MAX_IMPORT_ENTRIES } from '../src/import/parsePlaylist.js';
+import { createPreviewResolver, resolvePlaylistPreviews } from '../src/import/itunes.js';
 import { buildImportedPlaylist } from '../src/import/service.js';
 import { PlaylistRegistry, isAllowedMediaUrl, normalizeTrack } from '../src/playlistRegistry.js';
 import { makePlayableTracks } from './helpers.js';
@@ -90,7 +91,7 @@ test('headerless two-column CSV is interpreted as artist, title', () => {
 test('imports reject short, empty and over-large input lists', () => {
   assert.throws(() => parseTrackList({ text: '' }), error => error instanceof PlaylistImportError && error.code === 'empty_import');
   assert.throws(() => parseTrackList({ text: 'A - B\nC - D' }), error => error.code === 'insufficient_tracks');
-  const tooMany = Array.from({ length: 2001 }, (_, index) => `Artist ${index} - Song ${index}`).join('\n');
+  const tooMany = Array.from({ length: MAX_IMPORT_ENTRIES + 1 }, (_, index) => `Artist ${index} - Song ${index}`).join('\n');
   assert.throws(() => parseTrackList({ text: tooMany }), error => error.code === 'too_many_tracks');
 });
 

@@ -126,8 +126,8 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const chooseFile = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 2_000_000) {
-      setImportError('That file is too large. Use a text or CSV file under 2 MB.');
+    if (file.size > 8_000_000) {
+      setImportError('That file is too large. Use a text or CSV file under 8 MB.');
       event.target.value = '';
       return;
     }
@@ -147,8 +147,8 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
     setDragging(false);
     const file = event.dataTransfer.files?.[0];
     if (!file) return;
-    if (file.size > 2_000_000) {
-      setImportError('That file is too large. Use a text or CSV file under 2 MB.');
+    if (file.size > 8_000_000) {
+      setImportError('That file is too large. Use a text or CSV file under 8 MB.');
       return;
     }
     try {

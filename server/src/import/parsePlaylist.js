@@ -14,7 +14,7 @@
 import { sanitizeDisplayText } from '../identity.js';
 import { normalizeString } from '../fuzzyMatch.js';
 
-export const MAX_IMPORT_ENTRIES = 2000;
+export const MAX_IMPORT_ENTRIES = 10000;
 export const MAX_IMPORT_TRACKS = 60;
 export const MIN_PLAYABLE_TRACKS = 5;
 export const MAX_INPUT_LINES = MAX_IMPORT_ENTRIES;
