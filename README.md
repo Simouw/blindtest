@@ -145,29 +145,34 @@ Choose **Create a game → Your playlist**. Supported input:
   `Artist`; optional `Album Name`, `Album Release Date`/`Year` and `ISRC`.
 - Headerless two-column CSV, interpreted as `Artist,Title`.
 
-The server parses, sanitizes and deduplicates the list, then resolves each
-candidate against Apple's public iTunes Search API (the same licensed preview
-source as the built-in catalogs). A track is only playable when the provider
-returns an allowed HTTPS preview URL from the Apple preview CDN.
+The server parses, sanitizes and deduplicates the supplied list. The full unique
+track metadata is kept for the room, while only a small preview pool is resolved
+at import time. Additional previews are resolved lazily when a game starts, so a
+large playlist gives many song choices without trying to resolve everything at
+once.
 
-The import summary shows discovered, playable, unavailable, duplicate and
+The import summary shows track, ready-preview, unavailable, duplicate and
 checked/not-checked counts. A game needs at least **5** playable tracks; an
 import is rejected with a clear summary if fewer survive.
 
 Large playlists are bounded and sampled rather than blindly walked:
 
-- up to **2,000** input entries (`MAX_IMPORT_ENTRIES`);
-- at most **180** preview checks (`MAX_IMPORT_CHECKS`), spread across the whole
-  list when it is larger than the budget;
-- at most **60** playable tracks kept in the room snapshot
-  (`MAX_IMPORT_TRACKS`);
-- resolution stops as soon as enough playable tracks are found, with accurate
-  progress from the import job API.
+- up to **2,000** track metadata entries (`MAX_IMPORT_ENTRIES`);
+- an initial preview pool of roughly **2 × selected rounds**, capped by
+  `MAX_IMPORT_TRACKS` (60 by default);
+- at most **`MAX_IMPORT_CHECKS`** initial preview checks, with small batches,
+  delays and retries to avoid provider throttling;
+- when a later game needs more tracks, only the missing previews are resolved
+  from the full playlist, excluding songs already played in the current cycle.
 
-The validated playlist becomes an immutable, room-scoped snapshot. Gameplay
-never calls the provider again: no repeated fetches, no rate-limit surprises in
-the middle of a round. Snapshots expire after twelve hours and are bound to the
-importing browser session for room creation.
+The room-scoped snapshot keeps the validated metadata and grows its playable
+preview cache as games are started. A round itself never calls the provider.
+Snapshots expire after twelve hours and are bound to the importing browser
+session for room creation.
+
+Songs already played in the current cycle are excluded from future games. Once
+every known playable track has been used, a new cycle starts; small playlists
+repeat only when they cannot provide another unique set.
 
 Exportify CSV files are detected automatically. Drop the file (or choose it)
 and the `Track Name`, `Artist Name(s)`, `Album Name`, `Album Release Date` and
@@ -277,7 +282,7 @@ npm run client   # frontend only
 | `ROOM_CLEANUP_INTERVAL_MS` | server | `30000` | Sweeper interval |
 | `MAX_ROOMS` | server | `300` | Total concurrent rooms |
 | `MAX_PLAYERS_PER_ROOM` | server | `16` | Hard capacity ceiling for private rooms |
-| `MAX_IMPORT_TRACKS` | server | `60` | Playable tracks kept in an imported snapshot (5–200) |
+| `MAX_IMPORT_TRACKS` | server | `60` | Initial playable preview pool (5–200) |
 | `MAX_IMPORT_CHECKS` | server | `180` | Maximum iTunes preview lookups per import |
 | `MAX_IMPORT_ENTRIES` | server | `2000` | Maximum CSV/plain entries accepted |
 | `IMPORT_RATE_LIMIT` | server | `12` | Imports per IP per hour |
@@ -315,8 +320,9 @@ Spotify secrets belong only in the backend environment. Never add them to
    the timing or turn hints off.
 5. A 4-second reveal shows the artwork, title, artist and year, then the next
    round starts automatically. The host can skip ahead.
-6. Tracks played in the last two games of a playlist are excluded from the next
-   one, so consecutive games do not repeat songs.
+6. Tracks already played in the current cycle are excluded from the next game.
+   A new cycle starts only after the known playable tracks are exhausted, so
+   large exported playlists do not repeat songs while enough choices remain.
 
 A round ends early when every connected player has either solved both parts or
 passed. Passing keeps the points already earned. Disconnected players do not

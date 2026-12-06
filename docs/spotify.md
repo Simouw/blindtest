@@ -33,6 +33,9 @@ Playback SDK or Premium requirement is used.
   and asks the host to reconnect.
 - Playlist and track endpoints paginate; 401 refreshes once, 429 honours
   `Retry-After`, and 5xx errors retry with a bounded backoff.
+- Full playlist metadata is retained in the room snapshot. Only a small preview
+  pool is resolved on import; missing previews are resolved lazily when needed
+  for a later game, never during a live round.
 - Playlist/import payloads are bounded (`SPOTIFY_MAX_PLAYLISTS`,
   `SPOTIFY_MAX_TRACKS`, existing `MAX_IMPORT_*`).
 - OAuth is restricted to `SPOTIFY_ALLOWED_ORIGINS` so an attacker cannot make
