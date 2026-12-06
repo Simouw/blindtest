@@ -146,6 +146,53 @@ export function checkMatch(guess, target, aliases = []) {
 }
 
 /**
+ * Returns the artist names that should be accepted for a track. Streaming and
+ * CSV imports often keep only the primary artist in `artist` while the full
+ * list lives in `artists`; comma/feat separators must still be searchable.
+ */
+export function artistAliases(track = {}) {
+  const values = [
+    track.artist,
+    ...(Array.isArray(track.aliasesArtist) ? track.aliasesArtist : []),
+    ...(Array.isArray(track.artists) ? track.artists : [])
+  ].filter(value => typeof value === 'string' && value.trim());
+  const aliases = new Set(values.map(value => value.trim()));
+  for (const value of values) {
+    const featured = value.split(/\s+(?:feat\.?|ft\.?|featuring)\s+/i);
+    for (const part of featured) {
+      const trimmed = part.trim();
+      if (trimmed) aliases.add(trimmed);
+      for (const commaPart of trimmed.split(/\s*,\s*/)) {
+        if (commaPart.trim()) aliases.add(commaPart.trim());
+      }
+    }
+  }
+  return [...aliases];
+}
+
+/**
+ * Returns title variants without changing the displayed title. A long suffix
+ * such as " - Coca-Cola Celebration", " - Remastered" or a colon subtitle should
+ * not prevent the base song title from being accepted.
+ */
+export function titleAliases(track = {}) {
+  const values = [
+    track.title,
+    ...(Array.isArray(track.aliasesTitle) ? track.aliasesTitle : [])
+  ].filter(value => typeof value === 'string' && value.trim());
+  const aliases = new Set(values.map(value => value.trim()));
+  for (const value of values) {
+    const dashParts = value.split(/\s+[–—-]\s+/).map(part => part.trim()).filter(Boolean);
+    if (dashParts.length > 1) {
+      aliases.add(dashParts[0]);
+    }
+    const colonParts = value.split(/\s*:\s*/).map(part => part.trim()).filter(Boolean);
+    if (colonParts.length > 1 && colonParts[0].length >= 2) aliases.add(colonParts[0]);
+  }
+  return [...aliases];
+}
+
+/**
  * Evaluates a player's submission against the current track.
  * Detects whether the player found the artist, the title, or both.
  */
@@ -160,9 +207,12 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
 
   if (!guess || typeof guess !== 'string') return result;
 
+  const artists = artistAliases(track);
+  const titles = titleAliases(track);
+
   // Only test the artist if this player has not found it yet
   if (!alreadyFound.artist) {
-    const artistMatch = checkMatch(guess, track.artist, track.aliasesArtist || []);
+    const artistMatch = checkMatch(guess, track.artist, artists.filter(alias => alias !== track.artist));
     if (artistMatch.match) {
       result.foundArtist = true;
       result.matched = true;
@@ -171,7 +221,7 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
 
   // Only test the title if this player has not found it yet
   if (!alreadyFound.title) {
-    const titleMatch = checkMatch(guess, track.title, track.aliasesTitle || []);
+    const titleMatch = checkMatch(guess, track.title, titles.filter(alias => alias !== track.title));
     if (titleMatch.match) {
       result.foundTitle = true;
       result.matched = true;
@@ -186,10 +236,10 @@ export function evaluateSubmission(guess, track, alreadyFound = { artist: false,
       : (guess.includes(',') ? guess.split(/\s*,\s*/) : guess.split(/\s+[-–—/:]+\s+/));
 
     if (parts.length >= 2) {
-      const part1Artist = checkMatch(parts[0], track.artist, track.aliasesArtist || []);
-      const part2Title = checkMatch(parts.slice(1).join(' - '), track.title, track.aliasesTitle || []);
-      const part1Title = checkMatch(parts[0], track.title, track.aliasesTitle || []);
-      const part2Artist = checkMatch(parts.slice(1).join(' - '), track.artist, track.aliasesArtist || []);
+      const part1Artist = checkMatch(parts[0], track.artist, artists.filter(alias => alias !== track.artist));
+      const part2Title = checkMatch(parts.slice(1).join(' - '), track.title, titles.filter(alias => alias !== track.title));
+      const part1Title = checkMatch(parts[0], track.title, titles.filter(alias => alias !== track.title));
+      const part2Artist = checkMatch(parts.slice(1).join(' - '), track.artist, artists.filter(alias => alias !== track.artist));
 
       if (part1Artist.match && part2Title.match) {
         if (!alreadyFound.artist) result.foundArtist = true;

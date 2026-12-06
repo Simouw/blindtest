@@ -106,6 +106,7 @@ export async function buildImportedPlaylist({
     name,
     description,
     tracks: snapshotTracks,
+    sourceTracks: parsed.tracks,
     summary,
     unavailable: resolution.unavailable.slice(0, 25)
   };

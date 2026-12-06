@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { PLAYLISTS } from './data/playlists.js';
 import { sanitizeDisplayText } from './identity.js';
-import { normalizeString } from './fuzzyMatch.js';
+import { artistAliases, normalizeString, titleAliases } from './fuzzyMatch.js';
 
 export const IMPORTED_PLAYLIST_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -81,9 +81,13 @@ export function normalizeTrack(track, { id, source = 'import' } = {}) {
   if (!previewUrl) return null;
 
   const artworkUrl = isAllowedMediaUrl(track?.artworkUrl) ? track.artworkUrl : null;
+  const artists = Array.isArray(track?.artists)
+    ? track.artists.map(value => clean(value, TRACK_FIELDS.artist)).filter(Boolean).slice(0, 12)
+    : [];
   return {
     id: id || `import-${randomBytes(6).toString('hex')}`,
     artist,
+    artists,
     title,
     album: clean(track?.album, TRACK_FIELDS.album),
     year: normalizeYear(track?.year),
@@ -91,13 +95,32 @@ export function normalizeTrack(track, { id, source = 'import' } = {}) {
     previewUrl,
     artworkUrl,
     source,
-    aliasesArtist: [artist, artist.toLocaleLowerCase()],
-    aliasesTitle: [title, title.toLocaleLowerCase()]
+    aliasesArtist: artistAliases({ artist, artists }),
+    aliasesTitle: titleAliases({ title })
   };
 }
 
 export function trackDedupeKey(track) {
   return `${normalizeString(track.artist)}|${normalizeString(track.title)}`;
+}
+
+function normalizeSourceTrack(track) {
+  const artist = clean(track?.artist, TRACK_FIELDS.artist);
+  const title = clean(track?.title, TRACK_FIELDS.title);
+  if (!artist || !title) return null;
+  const key = `${normalizeString(artist)}|${normalizeString(title)}`;
+  return {
+    key,
+    artist,
+    artists: Array.isArray(track?.artists)
+      ? track.artists.map(value => clean(value, TRACK_FIELDS.artist)).filter(Boolean).slice(0, 12)
+      : [],
+    title,
+    album: clean(track?.album, TRACK_FIELDS.album),
+    year: normalizeYear(track?.year),
+    isrc: clean(track?.isrc, TRACK_FIELDS.isrc),
+    artworkUrl: isAllowedArtworkUrl(track?.artworkUrl) ? track.artworkUrl : null
+  };
 }
 
 export class PlaylistRegistry {
@@ -137,7 +160,7 @@ export class PlaylistRegistry {
     return this.imported.has(playlistId);
   }
 
-  createImported({ name, description = '', tracks, source = 'import', ownerKey = null, artworkUrl = null }) {
+  createImported({ name, description = '', tracks, sourceTracks = null, source = 'import', ownerKey = null, artworkUrl = null }) {
     if (!Array.isArray(tracks) || tracks.length === 0) {
       throw new Error('An imported playlist needs at least one playable track.');
     }
@@ -157,13 +180,38 @@ export class PlaylistRegistry {
       const key = trackDedupeKey(normalized);
       if (seen.has(key)) continue;
       seen.add(key);
+      normalized.id = key;
+      normalized.sourceKey = key;
       normalizedTracks.push(normalized);
     }
     if (normalizedTracks.length === 0) {
       throw new Error('No playable tracks remained after validation.');
     }
 
-    const snapshot = Object.freeze({
+    const sourceSeen = new Set();
+    const candidates = [];
+    for (const track of (Array.isArray(sourceTracks) ? sourceTracks : normalizedTracks)) {
+      const normalized = normalizeSourceTrack(track);
+      if (!normalized || sourceSeen.has(normalized.key)) continue;
+      sourceSeen.add(normalized.key);
+      candidates.push(normalized);
+    }
+    for (const track of normalizedTracks) {
+      if (!sourceSeen.has(track.sourceKey)) {
+        sourceSeen.add(track.sourceKey);
+        candidates.push({
+          key: track.sourceKey,
+          artist: track.artist,
+          title: track.title,
+          album: track.album,
+          year: track.year,
+          isrc: track.isrc,
+          artworkUrl: track.artworkUrl
+        });
+      }
+    }
+
+    const snapshot = {
       id: playlistId,
       name: clean(name, 60) || 'Imported playlist',
       description: clean(description, 200),
@@ -173,10 +221,66 @@ export class PlaylistRegistry {
       artworkUrl: isAllowedArtworkUrl(artworkUrl) ? artworkUrl : null,
       createdAt: this.now(),
       expiresAt: this.now() + this.importedTtlMs,
-      tracks: Object.freeze(normalizedTracks)
-    });
+      tracks: normalizedTracks,
+      sourceTracks: candidates,
+      resolvedKeys: new Set(normalizedTracks.map(track => track.sourceKey)),
+      unavailableKeys: new Set()
+    };
     this.imported.set(playlistId, snapshot);
     return snapshot;
+  }
+
+  getCatalogTrackCount(playlistId) {
+    const playlist = this.getPlaylist(playlistId);
+    if (!playlist) return 0;
+    return playlist.sourceTracks?.length || playlist.tracks?.length || 0;
+  }
+
+  getUnresolvedCandidates(playlistId, { excludeKeys = new Set(), limit = 50 } = {}) {
+    const playlist = this.imported.get(playlistId);
+    if (!playlist) return [];
+    const candidates = (playlist.sourceTracks || []).filter(track =>
+      !playlist.resolvedKeys.has(track.key) &&
+      !playlist.unavailableKeys.has(track.key) &&
+      !excludeKeys.has(track.key)
+    );
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+    return candidates.slice(0, Math.max(1, limit));
+  }
+
+  addResolvedTracks(playlistId, tracks) {
+    const playlist = this.imported.get(playlistId);
+    if (!playlist) return 0;
+    let added = 0;
+    for (const track of tracks) {
+      const key = trackDedupeKey(track);
+      if (playlist.resolvedKeys.has(key)) continue;
+      const normalized = normalizeTrack({ ...track, previewUrl: track.previewUrl }, { id: key, source: playlist.source });
+      if (!normalized) continue;
+      normalized.id = key;
+      normalized.sourceKey = key;
+      playlist.tracks.push(normalized);
+      playlist.resolvedKeys.add(key);
+      added++;
+    }
+    return added;
+  }
+
+  markUnavailable(playlistId, tracks) {
+    const playlist = this.imported.get(playlistId);
+    if (!playlist) return;
+    for (const track of tracks) {
+      playlist.unavailableKeys.add(trackDedupeKey(track));
+    }
+  }
+
+  availableResolvedCount(playlistId, excludeIds = new Set()) {
+    const playlist = this.getPlaylist(playlistId);
+    if (!playlist) return 0;
+    return (playlist.tracks || []).filter(track => !excludeIds.has(track.id)).length;
   }
 
   cleanup() {

@@ -183,3 +183,46 @@ test('shuffle off follows playlist order while preserving rotation', t => {
   gm.startGame(room.id, 'host');
   assert.deepEqual(room.trackList.map(track => track.id), expected);
 });
+
+test('large imported playlists prepare only the next game and rotate across games', async t => {
+  const { gm, registry, io } = setup(t);
+  const initial = makePlayableTracks(10, 'initial');
+  const extra = Array.from({ length: 20 }, (_, index) => ({
+    artist: `Extra Artist ${index}`,
+    title: `Extra Song ${index}`,
+    album: 'Extra',
+    year: '2004'
+  }));
+  const snapshot = registry.createImported({
+    name: 'Large supplied playlist',
+    tracks: initial,
+    sourceTracks: [...initial, ...extra]
+  });
+  const room = gm.createRoom({
+    name: 'Large room',
+    playlistId: snapshot.id,
+    settings: { ...DEFAULT_ROOM_SETTINGS, rounds: 10, maxPlayers: 8 }
+  });
+  const host = createSocket(io, 'large-host');
+  gm.joinRoom(room.id, host, { nickname: 'Large Host', avatar: 'mic' });
+  const resolver = async track => ({
+    previewUrl: `https://audio-ssl.itunes.apple.com/${encodeURIComponent(track.title)}.m4a`,
+    artworkUrl: 'https://is1-ssl.mzstatic.com/image/100x100bb.jpg',
+    year: '2004'
+  });
+
+  const first = await gm.prepareAndStartGame(room.id, host.id, { resolver, batchDelayMs: 0 });
+  assert.equal(first.success, true);
+  assert.equal(room.status, 'COUNTDOWN');
+  const firstTracks = new Set(room.trackList.map(track => track.id));
+  assert.equal(firstTracks.size, 10);
+
+  gm.clearRoomTimers(room);
+  gm.endGame(room);
+  const second = await gm.prepareAndStartGame(room.id, host.id, { resolver, batchDelayMs: 0 });
+  assert.equal(second.success, true);
+  const secondIds = room.trackList.map(track => track.id);
+  assert.equal(secondIds.length, 10);
+  assert.equal(secondIds.some(id => firstTracks.has(id)), false);
+  gm.stop();
+});

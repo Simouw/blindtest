@@ -12,6 +12,7 @@
 import { randomBytes } from 'node:crypto';
 import { PlaylistRegistry } from './playlistRegistry.js';
 import { evaluateSubmission } from './fuzzyMatch.js';
+import { preparePlaylistTracks } from './import/prepareRoom.js';
 import {
   AUDIO_PREVIEW_SECONDS,
   DEFAULT_ROOM_SETTINGS,
@@ -118,6 +119,7 @@ export class GameManager {
     this.codeToRoomId = new Map();
     this.expiredRooms = new Map(); // roomId -> public tombstone summary
     this.playlistHistories = new Map(); // playlistId -> Array<Set<trackId>>
+    this.playlistPlayed = new Map(); // playlistId -> Set<trackId> for the current cycle
     this.initDefaultRooms();
     this.cleanupTimer = null;
     if (autoCleanup) {
@@ -158,16 +160,24 @@ export class GameManager {
   }
 
   getExcludedTrackIds(playlistId) {
-    const history = this.playlistHistories.get(playlistId) || [];
-    const excluded = new Set();
-    for (const gameSet of history) {
-      for (const id of gameSet) excluded.add(id);
-    }
-    return excluded;
+    return this.getPlayedTrackIds(playlistId);
+  }
+
+  getPlayedTrackIds(playlistId) {
+    return new Set(this.playlistPlayed.get(playlistId) || []);
+  }
+
+  resetPlaylistRotation(playlistId) {
+    this.playlistHistories.delete(playlistId);
+    this.playlistPlayed.delete(playlistId);
   }
 
   getPlaylistTracks(playlistId) {
     return this.registry.getPlaylist(playlistId)?.tracks || [];
+  }
+
+  getCatalogTrackCount(playlistId) {
+    return this.registry.getCatalogTrackCount(playlistId);
   }
 
   getAvailableTracksCount(playlistId) {
@@ -184,25 +194,31 @@ export class GameManager {
     }
     history.push(new Set(tracks.map(track => track.id)));
     if (history.length > 2) history.shift();
+    let played = this.playlistPlayed.get(playlistId);
+    if (!played) {
+      played = new Set();
+      this.playlistPlayed.set(playlistId, played);
+    }
+    for (const track of tracks) played.add(track.id);
   }
 
-  selectTracksForGame(playlistId, count = TRACKS_PER_GAME, { shuffle: shouldShuffle = true } = {}) {
+  selectTracksForGame(playlistId, count = TRACKS_PER_GAME, { shuffle: shouldShuffle = true, recordHistory = true } = {}) {
     const allTracks = this.getPlaylistTracks(playlistId);
     if (allTracks.length === 0) return [];
 
     const excluded = this.getExcludedTrackIds(playlistId);
     let available = allTracks.filter(track => !excluded.has(track.id));
 
-    if (available.length < count) {
-      const history = this.playlistHistories.get(playlistId) || [];
-      const lastGameSet = history[history.length - 1] || new Set();
-      available = allTracks.filter(track => !lastGameSet.has(track.id));
-      if (available.length < count) available = [...allTracks];
+    // Start a fresh cycle only once every known track has been played. A
+    // partially exhausted large playlist never repeats just to fill a round.
+    if (available.length === 0 && excluded.size > 0) {
+      this.resetPlaylistRotation(playlistId);
+      available = [...allTracks];
     }
 
     const ordered = shouldShuffle ? shuffle(available) : available;
     const selected = ordered.slice(0, Math.min(count, ordered.length));
-    this.recordTracksInHistory(playlistId, selected);
+    if (recordHistory) this.recordTracksInHistory(playlistId, selected);
     return selected;
   }
 
@@ -224,7 +240,7 @@ export class GameManager {
     }
     const host = room.hostId ? room.players.get(room.hostId) : null;
     const playerCount = room.players.size;
-    const hasStarted = ['COUNTDOWN', 'PLAYING', 'REVEALING'].includes(room.status);
+    const hasStarted = ['COUNTDOWN', 'PREPARING', 'PLAYING', 'REVEALING'].includes(room.status);
     const isFull = playerCount >= room.settings.maxPlayers;
     const canJoin = !isFull && (!hasStarted || room.settings.allowLateJoin);
     return {
@@ -260,7 +276,7 @@ export class GameManager {
     const list = [];
     for (const room of this.rooms.values()) {
       if (!room.isPublic) continue;
-      const totalCatalog = this.getPlaylistTracks(room.playlistId).length;
+      const totalCatalog = this.getCatalogTrackCount(room.playlistId);
       list.push({
         id: room.id,
         code: room.code,
@@ -339,8 +355,11 @@ export class GameManager {
 
     const roomSettings = isDefault
       ? defaultSettingsForPlaylist(playlist.tracks.length, { maxPlayers: this.maxPlayersPerRoom })
-      : this.validateSettings(settings, { trackCount: playlist.tracks.length });
-    const selectedTracks = this.selectTracksForGame(playlistId, roomSettings.rounds, { shuffle: roomSettings.shuffle });
+      : this.validateSettings(settings, { trackCount: this.getCatalogTrackCount(playlistId) });
+    const selectedTracks = this.selectTracksForGame(playlistId, roomSettings.rounds, {
+      shuffle: roomSettings.shuffle,
+      recordHistory: !this.registry.isImported(playlistId)
+    });
     const room = {
       id: identity.id,
       code: roomCode,
@@ -362,6 +381,7 @@ export class GameManager {
       roundTimeRemaining: roomSettings.roundDuration,
       revealRemaining: 0,
       revealData: null,
+      preparation: null,
       players: new Map(), // current socketId -> Player
       history: [],
       createdAt: this.now(),
@@ -387,7 +407,7 @@ export class GameManager {
     if (!['LOBBY', 'ENDED'].includes(room.status)) {
       throw new GameError('Settings are locked while a game is running.', 'settings_locked');
     }
-    const trackCount = this.getPlaylistTracks(room.playlistId).length;
+    const trackCount = this.getCatalogTrackCount(room.playlistId);
     const next = this.validateSettings(input, {
       trackCount,
       currentPlayers: room.players.size,
@@ -414,7 +434,7 @@ export class GameManager {
       throw new GameError('Settings are locked while a game is running.', 'settings_locked');
     }
     return this.updateRoomSettings(roomId, socketId, defaultSettingsForPlaylist(
-      this.getPlaylistTracks(room.playlistId).length,
+      this.getCatalogTrackCount(room.playlistId),
       { maxPlayers: this.maxPlayersPerRoom }
     ));
   }
@@ -531,7 +551,7 @@ export class GameManager {
     if (room.players.size >= room.settings.maxPlayers) {
       throw new GameError('This room is full. Ask the host to make space or start a new room.', 'room_full');
     }
-    const hasStarted = ['COUNTDOWN', 'PLAYING', 'REVEALING'].includes(room.status);
+    const hasStarted = ['COUNTDOWN', 'PREPARING', 'PLAYING', 'REVEALING'].includes(room.status);
     if (hasStarted && !room.settings.allowLateJoin) {
       throw new GameError('The host disabled late joining, and this game has already started.', 'late_join_disabled');
     }
@@ -681,6 +701,98 @@ export class GameManager {
     for (const player of room.players.values()) player.isHost = player === nextHost;
     this.io.to(room.id).emit('chat_message', this.systemMessage('host', `${nextHost.nickname} is now the host.`));
     return nextHost;
+  }
+
+  async prepareAndStartGame(roomId, socketId, { resolver, batchDelayMs } = {}) {
+    const room = this.rooms.get(roomId);
+    if (!room) return { error: 'Room not found' };
+    if (!room.players.has(socketId) || room.hostId !== socketId) {
+      return { error: 'Only the host can start the game.' };
+    }
+    if (!['LOBBY', 'ENDED'].includes(room.status)) {
+      return { error: 'Game is already in progress.' };
+    }
+    if (room.players.size === 0) return { error: 'Wait for at least one player.' };
+    if (room.players.size > room.settings.maxPlayers) {
+      return { error: 'There are more players than the configured limit. Raise the player limit first.' };
+    }
+
+    const playlist = this.registry.getPlaylist(room.playlistId);
+    if (!playlist || !playlist.tracks) return { error: 'This playlist is no longer available.' };
+    if (this.registry.isImported(room.playlistId)) {
+      const played = this.getPlayedTrackIds(room.playlistId);
+      const unresolved = this.registry.getUnresolvedCandidates(room.playlistId, { limit: 1 });
+      if (unresolved.length === 0 && playlist.tracks.length > 0 && playlist.tracks.every(track => played.has(track.id))) {
+        this.resetPlaylistRotation(room.playlistId);
+      }
+    }
+    const excluded = this.getExcludedTrackIds(room.playlistId);
+    const available = this.registry.isImported(room.playlistId)
+      ? this.registry.availableResolvedCount(room.playlistId, excluded)
+      : playlist.tracks.filter(track => !excluded.has(track.id)).length;
+    if (available >= room.settings.rounds || !this.registry.isImported(room.playlistId)) {
+      return this.startGame(roomId, socketId);
+    }
+    if (!resolver) return { error: 'Preview preparation is unavailable.' };
+
+    const originalStatus = room.status;
+    room.status = 'PREPARING';
+    room.preparation = {
+      target: room.settings.rounds,
+      resolved: available,
+      checked: 0,
+      total: 0
+    };
+    this.touch(room);
+    this.io.to(room.id).emit('game_preparing', room.preparation);
+    this.broadcastRoomUpdate(room);
+
+    try {
+      const result = await preparePlaylistTracks(this.registry, room.playlistId, {
+        needed: room.settings.rounds,
+        excludeKeys: excluded,
+        resolver,
+        batchDelayMs,
+        onProgress: progress => {
+          room.preparation = {
+            target: room.settings.rounds,
+            resolved: progress.resolved ?? available,
+            checked: progress.processed ?? 0,
+            total: progress.total ?? 0,
+            phase: progress.phase || 'previews'
+          };
+          this.io.to(room.id).emit('game_preparing', room.preparation);
+          this.broadcastRoomUpdate(room);
+        }
+      });
+      if (result.available < room.settings.rounds) {
+        throw new GameError(
+          `Only ${result.available} playable previews are available for ${room.settings.rounds} rounds. Lower the round count or try again later.`,
+          'insufficient_playable_tracks',
+          { available: result.available, minimum: room.settings.rounds }
+        );
+      }
+    } catch (error) {
+      room.status = originalStatus;
+      room.preparation = null;
+      this.broadcastRoomUpdate(room);
+      if (error instanceof GameError) throw error;
+      throw new GameError(
+        error.message || 'The songs for this game could not be prepared.',
+        error.code || 'preview_unavailable',
+        error.details || {}
+      );
+    }
+
+    room.status = originalStatus;
+    room.preparation = null;
+    const result = this.startGame(roomId, socketId);
+    if (result.error) {
+      room.status = originalStatus;
+      this.broadcastRoomUpdate(room);
+      throw new GameError(result.error, 'game_start_failed');
+    }
+    return result;
   }
 
   startGame(roomId, socketId) {
@@ -1033,7 +1145,9 @@ export class GameManager {
   }
 
   syncPhase(room, socket) {
-    if (room.status === 'COUNTDOWN') {
+    if (room.status === 'PREPARING') {
+      socket.emit('game_preparing', room.preparation || { target: room.settings.rounds, resolved: 0, checked: 0, total: 0 });
+    } else if (room.status === 'COUNTDOWN') {
       socket.emit('countdown_started', {
         countdown: room.countdownValue,
         currentRound: room.currentTrackIndex + 1,
@@ -1137,10 +1251,11 @@ export class GameManager {
       maxPlayersAllowed: this.maxPlayersPerRoom,
       currentTrackIndex: room.currentTrackIndex,
       totalTracks: room.settings.rounds,
-      totalCatalogTracks: this.getPlaylistTracks(room.playlistId).length,
+      totalCatalogTracks: this.getCatalogTrackCount(room.playlistId),
       availableTracks: this.getAvailableTracksCount(room.playlistId),
       countdownValue: room.countdownValue,
       roundTimeRemaining: room.roundTimeRemaining,
+      preparation: room.preparation,
       players: Array.from(room.players.values()).map(player => ({
         id: player.id,
         nickname: player.nickname,
@@ -1208,6 +1323,7 @@ export class GameManager {
     this.codeToRoomId.delete(room.code);
     if (!this.isPlaylistInUse(room.playlistId)) {
       this.playlistHistories.delete(room.playlistId);
+      this.playlistPlayed.delete(room.playlistId);
     }
     this.broadcastRoomsList();
   }

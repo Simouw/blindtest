@@ -129,6 +129,7 @@ export function createBlindtestServer({
       name: body.name || 'Imported playlist',
       description: body.description || '',
       tracks: built.tracks,
+      sourceTracks: built.sourceTracks,
       ownerKey: typeof body.guestId === 'string' ? body.guestId.slice(0, 80) : null
     });
     return {
@@ -311,7 +312,8 @@ export function createBlindtestServer({
       artworkUrl: spotifyData.playlist.artworkUrl,
       source: 'spotify',
       ownerKey: typeof body.guestId === 'string' ? body.guestId.slice(0, 80) : null,
-      tracks: built.tracks
+      tracks: built.tracks,
+      sourceTracks: built.sourceTracks
     });
     return {
       playlist: {
@@ -576,10 +578,14 @@ export function createBlindtestServer({
       }
     });
 
-    socket.on('start_game', () => {
+    socket.on('start_game', async () => {
       if (!socket.roomId) return;
-      const result = gameManager.startGame(socket.roomId, socket.id);
-      if (result && result.error) socket.emit('game_error', { message: result.error });
+      try {
+        const result = await gameManager.prepareAndStartGame(socket.roomId, socket.id, { resolver });
+        if (result && result.error) socket.emit('game_error', { message: result.error });
+      } catch (error) {
+        emitError(socket, error, 'The songs for this game could not be prepared.');
+      }
     });
 
     socket.on('submit_guess', payload => {

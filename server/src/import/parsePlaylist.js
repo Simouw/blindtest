@@ -80,13 +80,16 @@ function headerIndex(headers, aliases) {
   return lowered.findIndex(header => aliases.includes(header));
 }
 
-function makeTrack({ artist, title, album, year, isrc }) {
+function makeTrack({ artist, title, album, year, isrc, artists }) {
   const cleanArtist = trimTo(artist, 120);
   const cleanTitle = trimTo(title, 140);
   if (!cleanArtist || !cleanTitle) return null;
   const yearMatch = String(year ?? '').match(/\b(19|20)\d{2}\b/);
   return {
     artist: cleanArtist,
+    artists: Array.isArray(artists)
+      ? artists.map(value => trimTo(value, 120)).filter(Boolean).slice(0, 12)
+      : [],
     title: cleanTitle,
     album: trimTo(album, 120),
     year: yearMatch ? yearMatch[0] : '',
