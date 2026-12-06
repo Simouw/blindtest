@@ -90,3 +90,40 @@ test('host settings are remembered locally and can be reset', async () => {
   assert.deepEqual(loadPrivateSettings(), DEFAULT_PRIVATE_SETTINGS);
   delete globalThis.window;
 });
+
+test('Spotify callback moves the opaque session out of the URL and preserves room drafts', async () => {
+  const storage = new Map();
+  const replaced = [];
+  globalThis.window = {
+    location: {
+      href: 'https://blindtest.example/?spotify=connected#spotify_session=opaque-session',
+      search: '?spotify=connected',
+      hash: '#spotify_session=opaque-session',
+      origin: 'https://blindtest.example',
+      assign: value => { globalThis.window.location.assigned = value; }
+    },
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key)
+    },
+    history: { replaceState: (_state, _title, value) => replaced.push(value) }
+  };
+  const spotify = await import('../src/lib/spotify.js');
+  const captured = spotify.captureSpotifyCallback();
+  assert.equal(captured.session, 'opaque-session');
+  assert.equal(spotify.readSpotifySession(), 'opaque-session');
+  assert.equal(storage.get('blindtest_open_spotify_import'), '1');
+  assert.ok(replaced.some(value => value === '/'));
+
+  spotify.saveSpotifyDraft({ roomName: 'Friday', settings: { rounds: 8 }, selected: 'spotify' });
+  assert.equal(spotify.loadSpotifyDraft().roomName, 'Friday');
+  spotify.clearSpotifyDraft();
+  assert.equal(spotify.loadSpotifyDraft(), null);
+
+  spotify.setSpotifyError('Cancelled');
+  assert.equal(spotify.takeSpotifyError(), 'Cancelled');
+  spotify.startSpotifyAuth();
+  assert.match(globalThis.window.location.assigned, /\/api\/spotify\/authorize\?origin=https%3A%2F%2Fblindtest\.example/);
+  delete globalThis.window;
+});

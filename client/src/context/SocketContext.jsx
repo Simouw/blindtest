@@ -2,11 +2,11 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { io } from 'socket.io-client';
 import { getGuestId, clearRoomSession, readRoomSession, saveRoomSession } from '../lib/identity';
 import { getLegacyRoomId, getRoomIdFromPath, roomPath } from '../lib/roomLink';
+import { serverUrl } from '../lib/api';
+import { captureSpotifyCallback, clearSpotifySession, readSpotifySession, saveSpotifySession } from '../lib/spotify';
 
 const SocketContext = createContext(null);
 const emptyPlayer = { foundArtist: false, foundTitle: false, score: 0, roundScore: 0, passed: false };
-
-const serverUrl = (import.meta.env.VITE_SERVER_URL || '').replace(/\/$/, '') || window.location.origin;
 
 export function SocketProvider({ children }) {
   const socketRef = useRef(null);
@@ -34,6 +34,11 @@ export function SocketProvider({ children }) {
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [pendingAction, setPendingAction] = useState('');
+  const [spotifySession, setSpotifySession] = useState(() => {
+    const captured = captureSpotifyCallback();
+    if (captured.session) saveSpotifySession(captured.session);
+    return captured.session || readSpotifySession();
+  });
 
   const reset = () => {
     currentRoomRef.current = null;
@@ -242,27 +247,12 @@ export function SocketProvider({ children }) {
     return data;
   };
 
-  const importPlaylist = async ({ name, text, tracks }, onProgress = () => {}) => {
-    const response = await fetch(`${serverUrl}/api/playlists/import`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ name, text, tracks, guestId, async: true })
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const error = new Error(data.error || 'The playlist could not be imported.');
-      error.code = data.code || 'import_failed';
-      error.details = data;
-      error.status = response.status;
-      throw error;
-    }
-    if (!data.jobId) return data;
-
-    onProgress?.({ processed: 0, total: 0, playable: 0 });
+  const pollImportJob = async (jobId, onProgress = () => {}) => {
+    onProgress?.({ phase: 'starting', processed: 0, total: 0, playable: 0 });
     const startedAt = Date.now();
     while (Date.now() - startedAt < 150_000) {
       await new Promise(resolve => setTimeout(resolve, 450));
-      const statusResponse = await fetch(`${serverUrl}/api/imports/${encodeURIComponent(data.jobId)}`, {
+      const statusResponse = await fetch(`${serverUrl}/api/imports/${encodeURIComponent(jobId)}`, {
         headers: { accept: 'application/json' }
       });
       const job = await statusResponse.json().catch(() => ({}));
@@ -287,6 +277,79 @@ export function SocketProvider({ children }) {
     throw error;
   };
 
+  const importPlaylist = async ({ name, text, tracks }, onProgress = () => {}) => {
+    const response = await fetch(`${serverUrl}/api/playlists/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ name, text, tracks, guestId, async: true })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data.error || 'The playlist could not be imported.');
+      error.code = data.code || 'import_failed';
+      error.details = data;
+      error.status = response.status;
+      throw error;
+    }
+    if (!data.jobId) return data;
+    return pollImportJob(data.jobId, onProgress);
+  };
+
+  const spotifyHeaders = (withJson = false) => ({
+    accept: 'application/json',
+    ...(withJson ? { 'content-type': 'application/json' } : {}),
+    ...(spotifySession ? { authorization: `Bearer ${spotifySession}` } : {})
+  });
+
+  const handleSpotifyError = (response, data) => {
+    if (response.status === 401) {
+      clearSpotifySession();
+      setSpotifySession(null);
+    }
+    const error = new Error(data.error || 'Spotify request failed.');
+    error.code = data.code || 'spotify_error';
+    error.details = data;
+    error.status = response.status;
+    return error;
+  };
+
+  const spotifyStatus = async () => {
+    const response = await fetch(`${serverUrl}/api/spotify/status`, { headers: spotifyHeaders() });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw handleSpotifyError(response, data);
+    if (!data.authenticated && spotifySession) { clearSpotifySession(); setSpotifySession(null); }
+    return data;
+  };
+
+  const spotifyPlaylists = async (query = '') => {
+    const response = await fetch(`${serverUrl}/api/spotify/playlists${query ? `?q=${encodeURIComponent(query)}` : ''}`, { headers: spotifyHeaders() });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw handleSpotifyError(response, data);
+    return data;
+  };
+
+  const importSpotifyPlaylist = async (playlistId, onProgress = () => {}) => {
+    const response = await fetch(`${serverUrl}/api/spotify/import`, {
+      method: 'POST',
+      headers: spotifyHeaders(true),
+      body: JSON.stringify({ playlistId, guestId, async: true })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw handleSpotifyError(response, data);
+    if (!data.jobId) return data;
+    return pollImportJob(data.jobId, onProgress);
+  };
+
+  const disconnectSpotify = async () => {
+    try {
+      await fetch(`${serverUrl}/api/spotify/logout`, { method: 'POST', headers: spotifyHeaders() });
+    } catch {
+      // The local session is cleared even if logout is offline.
+    }
+    clearSpotifySession();
+    setSpotifySession(null);
+  };
+
   const startGame = () => request('start_game');
   const joinRoom = (roomId, nickname, avatar) => request('join_room', { roomId, nickname, avatar });
   const joinByCode = (code, nickname, avatar) => request('join_room', { code, nickname, avatar });
@@ -302,6 +365,7 @@ export function SocketProvider({ children }) {
     lastFeedback, gameEndedData, error, pending, pendingAction, clearError: () => setError(''),
     guestId, joinRoom, joinByCode, createRoom, leaveRoom, startGame,
     updateRoomSettings, resetRoomSettings,
+    spotifySession, spotifyStatus, spotifyPlaylists, importSpotifyPlaylist, disconnectSpotify,
     submitGuess: guess => emit('submit_guess', { guess }),
     sendChatMessage: text => emit('send_chat_message', { text }),
     passRound: () => emit('pass_round'), nextRound: () => emit('next_round'),

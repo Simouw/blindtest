@@ -693,3 +693,46 @@ svg[data-muted="true"] .sound-wave { opacity: 0; }
   .import-dropzone > div { flex-basis: calc(100% - 35px); }
   .import-dropzone .button { width: 100%; }
 }
+
+/* --- Spotify metadata import ---------------------------------------------- */
+
+.playlist-choice-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.choice-card.spotify-choice .choice-cover,
+.choice-cover.spotify-cover { display: grid; place-items: center; background: #173b2a; color: #8ee6b0; }
+.spotify-import-panel { background: var(--bg); }
+.spotify-state { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--border-soft); border-radius: 9px; color: var(--text-dim); }
+.spotify-state > div { min-width: 0; display: grid; gap: 5px; }
+.spotify-state strong { color: var(--text); font-size: 12px; }
+.spotify-state p { margin: 0; color: var(--text-faint); font-size: 11px; line-height: 1.5; }
+.spotify-state span:not(.spotify-mark):not(.status-dot) { color: var(--text-faint); font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.spotify-state-warning { border-color: rgba(237,183,119,.3); color: var(--warning); background: var(--warning-bg); }
+.spotify-state-warning strong { color: var(--warning); }
+.spotify-mark { width: 36px; height: 36px; display: grid; place-items: center; flex: none; border-radius: 9px; background: #173b2a; color: #8ee6b0; }
+.spotify-connect { margin-top: 4px; background: #1d5b3a; color: #f1fff6; }
+.spotify-connect:hover:not(:disabled) { background: #256c47; }
+.spotify-privacy { display: inline-flex; align-items: center; gap: 5px; margin-top: 2px; color: var(--text-faint); font-size: 9px; line-height: 1.4; }
+.spotify-panel { display: grid; gap: 9px; }
+.spotify-connected { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border-soft); color: var(--text-dim); font-size: 11px; }
+.spotify-connected > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spotify-search { width: 100%; margin: 0; }
+.spotify-search input { width: 100%; }
+.spotify-meta { display: inline-flex; align-items: center; gap: 5px; margin: 0; color: var(--text-faint); font-size: 10px; }
+.spotify-playlists { max-height: 252px; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; overflow-y: auto; padding: 1px; }
+.spotify-playlist { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 6px; border: 1px solid transparent; border-radius: 8px; background: var(--surface); color: var(--text); text-align: left; }
+.spotify-playlist:hover { border-color: var(--border); background: var(--surface-2); }
+.spotify-playlist.selected { border-color: var(--text-faint); background: var(--surface-2); }
+.spotify-playlist-art { width: 34px; height: 34px; display: grid; place-items: center; flex: none; overflow: hidden; border-radius: 5px; background: var(--surface-3); color: var(--text-faint); }
+.spotify-playlist-art img { width: 100%; height: 100%; object-fit: cover; }
+.spotify-playlist-copy { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.spotify-playlist-copy strong { overflow: hidden; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.spotify-playlist-copy small { overflow: hidden; color: var(--text-faint); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.spotify-playlist > svg { flex: none; color: var(--success); }
+.spotify-import-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 3px; }
+.spotify-imported { display: inline-flex; align-items: center; gap: 5px; color: var(--success); font-size: 10px; }
+.spotify-external { display: inline-flex; align-items: center; gap: 4px; color: var(--text-faint); font-size: 9px; }
+
+@media (max-width: 620px) {
+  .playlist-choice-grid { grid-template-columns: 1fr 1fr; }
+  .spotify-playlists { grid-template-columns: 1fr; max-height: 220px; }
+  .spotify-connected { align-items: flex-start; flex-direction: column; }
+}

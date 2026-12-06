@@ -13,7 +13,9 @@ import {
   validateClientSettings
 } from '../lib/roomSettings';
 import { RoomSettingsFields } from './RoomSettingsFields';
+import SpotifyImportPanel from './SpotifyImportPanel';
 import { lockDialogScroll, unlockDialogScroll } from '../lib/dialog';
+import { clearSpotifyDraft, loadSpotifyDraft, saveSpotifyDraft, startSpotifyAuth } from '../lib/spotify';
 
 export const BUILT_IN_OPTIONS = [
   { id: 'rap_us', title: 'Rap US', subtitle: 'Classics & current', theme: 'rap' },
@@ -66,6 +68,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const [importError, setImportError] = useState('');
   const [importErrorDetails, setImportErrorDetails] = useState(null);
   const [imported, setImported] = useState(null);
+  const [importedSource, setImportedSource] = useState('');
   const [filter, setFilter] = useState('');
   const [touched, setTouched] = useState(false);
   const [settings, setSettings] = useState(loadPrivateSettings);
@@ -73,8 +76,17 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const [settingsError, setSettingsError] = useState('');
 
   useImperativeHandle(ref, () => ({
-    open() {
+    open(options = {}) {
       setTouched(false);
+      const draft = loadSpotifyDraft();
+      if (draft) {
+        if (draft.roomName) setRoomName(draft.roomName);
+        if (draft.settings) setSettings(prev => clampSettings({ ...prev, ...draft.settings }, maxRounds));
+        setSelected('spotify');
+        clearSpotifyDraft();
+      } else if (options.select) {
+        setSelected(options.select);
+      }
       lockDialogScroll();
       dialog.current?.showModal();
       requestAnimationFrame(() => { roomInput.current?.focus(); roomInput.current?.select(); });
@@ -85,10 +97,10 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   useEffect(() => () => unlockDialogScroll(), []);
 
   const resetImport = () => {
-    setImported(null); setImportError(''); setImportErrorDetails(null); setFilter('');
+    setImported(null); setImportedSource(''); setImportError(''); setImportErrorDetails(null); setFilter('');
   };
 
-  const changeText = value => { setImportText(value); if (imported) resetImport(); };
+  const changeText = value => { setImportText(value); if (importedSource === 'import') resetImport(); };
 
   const runImport = async event => {
     event.preventDefault();
@@ -100,6 +112,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
         progress => setImportProgress(progress)
       );
       setImported(result.playlist);
+      setImportedSource('import');
       setSelected('import');
     } catch (error) {
       setImportError(error.message || 'The playlist could not be imported.');
@@ -149,7 +162,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const submit = event => {
     event.preventDefault();
     setTouched(true);
-    const playlistId = selected === 'import' ? imported?.id : selected;
+    const playlistId = (selected === 'import' || selected === 'spotify') ? activeImported?.id : selected;
     const validation = validateClientSettings(effectiveSettings, { maxRounds, currentPlayers: 1 });
     if (validation) { setSettingsError(validation); setShowSettings(true); return; }
     setSettingsError('');
@@ -160,14 +173,17 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   };
 
   const nameIsValid = !nicknameError(nickname);
-  const playlistReady = selected !== 'import' || Boolean(imported);
-  const visibleTracks = imported?.tracks?.filter(track =>
+  const activeImported = (selected === 'import' && importedSource === 'import') || (selected === 'spotify' && importedSource === 'spotify')
+    ? imported
+    : null;
+  const playlistReady = !['import', 'spotify'].includes(selected) || Boolean(activeImported);
+  const visibleTracks = activeImported?.tracks?.filter(track =>
     !filter.trim() || `${track.artist} ${track.title}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase())
   ).slice(0, 40) || [];
 
   const selectedRoom = rooms.find(candidate => candidate.playlistId === selected && candidate.isDefault);
-  const playlistTrackCount = selected === 'import'
-    ? (imported?.summary?.playable || imported?.tracks?.length || DEFAULT_PRIVATE_SETTINGS.rounds)
+  const playlistTrackCount = ['import', 'spotify'].includes(selected)
+    ? (activeImported?.summary?.playable || activeImported?.tracks?.length || DEFAULT_PRIVATE_SETTINGS.rounds)
     : (selectedRoom?.totalCatalogTracks || 250);
   const maxRounds = maxRoundsForPlaylist(playlistTrackCount);
   const effectiveSettings = clampSettings(settings, maxRounds);
@@ -195,16 +211,50 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
               {selected === option.id && <Check className="choice-check" size={16} />}
             </button>;
           })}
+          <button type="button" className={'choice-card spotify-choice' + (selected === 'spotify' ? ' selected' : '')} aria-pressed={selected === 'spotify'} onClick={() => setSelected('spotify')}>
+            <span className="choice-cover spotify-cover" aria-hidden="true"><Music2 size={25} /></span>
+            <span className="choice-copy"><strong>Import from Spotify</strong><small>Browse your personal playlists</small><em>{importedSource === 'spotify' && imported ? `${imported.summary.playable} playable tracks` : 'Spotify metadata'}</em></span>
+            {selected === 'spotify' && <Check className="choice-check" size={16} />}
+          </button>
           <button type="button" className={'choice-card import-choice' + (selected === 'import' ? ' selected' : '')} aria-pressed={selected === 'import'} onClick={() => setSelected('import')}>
-            <span className="choice-cover import-cover" aria-hidden="true">{imported?.tracks?.[0]?.artworkUrl ? <img src={imported.tracks[0].artworkUrl} alt="" /> : <Upload size={25} />}</span>
-            <span className="choice-copy"><strong>Your playlist</strong><small>Paste a track list or CSV</small><em>{imported ? `${imported.summary.playable} playable tracks` : 'Import tracks'}</em></span>
+            <span className="choice-cover import-cover" aria-hidden="true">{importedSource === 'import' && imported?.tracks?.[0]?.artworkUrl ? <img src={imported.tracks[0].artworkUrl} alt="" /> : <Upload size={25} />}</span>
+            <span className="choice-copy"><strong>CSV or track list</strong><small>Paste a list or Exportify CSV</small><em>{importedSource === 'import' && imported ? `${imported.summary.playable} playable tracks` : 'Import tracks'}</em></span>
             {selected === 'import' && <Check className="choice-check" size={16} />}
           </button>
         </div>
       </fieldset>
 
+      {selected === 'spotify' && <section className="import-panel spotify-import-panel" aria-labelledby="spotify-heading">
+        <div className="import-panel-heading"><div><span className="eyebrow">SPOTIFY METADATA</span><h3 id="spotify-heading">Import from Spotify</h3></div>{activeImported && <span className="import-ready"><Check size={13} />Ready</span>}</div>
+        <SpotifyImportPanel
+          imported={activeImported}
+          disabled={pending}
+          onConnect={() => {
+            saveSpotifyDraft({ roomName, settings: effectiveSettings, selected: 'spotify' });
+            startSpotifyAuth();
+          }}
+          onImported={playlist => {
+            setImported(playlist);
+            setImportedSource('spotify');
+            setSelected('spotify');
+          }}
+          onSelect={() => {
+            if (importedSource === 'spotify') { setImported(null); setImportedSource(''); }
+          }}
+        />
+        {activeImported && <>
+          <Summary summary={activeImported.summary} />
+          {activeImported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {activeImported.summary.checked} tracks and stopped after finding enough playable previews. {activeImported.summary.notChecked} entries were not checked.</p>}
+          {activeImported.tracks?.length > 0 && <div className="import-tracks-preview">
+            <div className="import-tracks-tools"><strong>{activeImported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
+            <ul>{visibleTracks.map(track => <li key={track.id}><span className="import-track-art">{track.artworkUrl ? <img src={track.artworkUrl} alt="" loading="lazy" /> : <Music2 size={13} />}</span><span><strong>{track.title}</strong><small>{track.artist}{track.year ? ` · ${track.year}` : ''}</small></span></li>)}</ul>
+            {activeImported.tracks.length > visibleTracks.length && <p className="import-more">Showing {visibleTracks.length} of {activeImported.tracks.length} tracks.</p>}
+          </div>}
+        </>}
+      </section>}
+
       {selected === 'import' && <section className="import-panel" aria-labelledby="import-heading">
-        <div className="import-panel-heading"><div><span className="eyebrow">CUSTOM TRACK LIST</span><h3 id="import-heading">Bring your own songs</h3></div>{imported && <span className="import-ready"><Check size={13} />Ready</span>}</div>
+        <div className="import-panel-heading"><div><span className="eyebrow">CUSTOM TRACK LIST</span><h3 id="import-heading">Bring your own songs</h3></div>{activeImported && <span className="import-ready"><Check size={13} />Ready</span>}</div>
         <p className="import-help">One song per line as <code>Artist - Title</code>, or a CSV with <code>Track Name</code> and <code>Artist Name(s)</code> columns. We validate each track against licensed 30-second previews.</p>
         <div className={`import-dropzone ${dragging ? 'is-dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={dropFile}>
           <FileText size={18} />
@@ -226,13 +276,13 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
           <span>{importProgress?.processed ? `Checked ${importProgress.processed} of ${importProgress.total}${importProgress.playable ? ` · ${importProgress.playable} playable` : ''}` : 'Parsing the list and preparing preview checks. Large playlists are sampled across the whole list.'}</span>
         </div>}
         {importError && <div className="import-error" role="alert"><AlertCircle size={16} /><div><strong>Import failed</strong><p>{importError}</p><span>Adjust the list or choose one of the built-in playlists above.</span>{importErrorDetails?.summary && <Summary summary={importErrorDetails.summary} />}</div></div>}
-        {imported && <>
-          <Summary summary={imported.summary} />
-          {imported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {imported.summary.checked} tracks and stopped after finding enough playable previews. {imported.summary.notChecked} entries were not checked.</p>}
-          {imported.tracks?.length > 0 && <div className="import-tracks-preview">
-            <div className="import-tracks-tools"><strong>{imported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
+        {activeImported && <>
+          <Summary summary={activeImported.summary} />
+          {activeImported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {activeImported.summary.checked} tracks and stopped after finding enough playable previews. {activeImported.summary.notChecked} entries were not checked.</p>}
+          {activeImported.tracks?.length > 0 && <div className="import-tracks-preview">
+            <div className="import-tracks-tools"><strong>{activeImported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
             <ul>{visibleTracks.map(track => <li key={track.id}><span className="import-track-art">{track.artworkUrl ? <img src={track.artworkUrl} alt="" loading="lazy" /> : <Music2 size={13} />}</span><span><strong>{track.title}</strong><small>{track.artist}{track.year ? ` · ${track.year}` : ''}</small></span></li>)}</ul>
-            {imported.tracks.length > visibleTracks.length && <p className="import-more">Showing {visibleTracks.length} of {imported.tracks.length} tracks.</p>}
+            {activeImported.tracks.length > visibleTracks.length && <p className="import-more">Showing {visibleTracks.length} of {activeImported.tracks.length} tracks.</p>}
           </div>}
         </>}
         <details className="import-policy"><summary>Importing from Spotify</summary><p>Direct Spotify login is not available: Spotify's Developer Policy prohibits games, including trivia quizzes, and that applies even to metadata-only use. Export the playlist with <a href="https://github.com/watsonbox/exportify" target="_blank" rel="noreferrer">Exportify</a>, then drop its CSV here. Importing your own exported file is the compliant path; playback still uses Apple's licensed previews.</p></details>
@@ -259,7 +309,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
       </section>
 
       {!nameIsValid && <p className="field-error">{nicknameError(nickname)}</p>}
-      {touched && selected === 'import' && !imported && <p className="field-error">Validate a track list before creating the room.</p>}
+      {touched && ['import', 'spotify'].includes(selected) && !activeImported && <p className="field-error">{selected === 'spotify' ? 'Import a Spotify playlist before creating the room.' : 'Validate a track list before creating the room.'}</p>}
       <button className="button primary full-width dialog-submit" disabled={!nameIsValid || !roomName.trim() || !playlistReady || pending}>{pending ? <><Loader2 className="spin" size={16} />Creating…</> : <>Create and enter <ArrowRight size={16} /></>}</button>
     </form>
   </dialog>;

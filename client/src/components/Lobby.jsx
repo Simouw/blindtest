@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, ArrowUpRight, Check, KeyRound, Play, Plus, Users } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { AVATAR_OPTIONS } from './AvatarIcon';
@@ -7,6 +7,7 @@ import CreateRoomDialog, { BUILT_IN_OPTIONS } from './CreateRoomDialog';
 import { SoundToggle } from './ui/sound';
 import { nicknameError } from '../lib/identity';
 import { isValidRoomCode, normalizeRoomCode } from '../lib/roomLink';
+import { takeSpotifyImportOpen } from '../lib/spotify';
 
 const COVERS = {
   rap_us: <>RAP<br />US<span>CLASSICS / CURRENT</span></>,
@@ -32,6 +33,15 @@ export default function Lobby({ nickname, setNickname, avatar, setAvatar }) {
   const nameError = nicknameError(nickname);
   const canPlay = connected && !pending && !nameError;
   const codeError = codeTouched && !isValidRoomCode(code) ? 'Enter the 6-character room code.' : '';
+
+  useEffect(() => {
+    if (!connected) return;
+    if (takeSpotifyImportOpen()) {
+      dialog.current?.open({ select: 'spotify' });
+    }
+    // The flag is consumed once per OAuth return.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected]);
 
   const focusName = () => nameInput.current?.focus();
 
