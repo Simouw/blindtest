@@ -277,11 +277,11 @@ export function SocketProvider({ children }) {
     throw error;
   };
 
-  const importPlaylist = async ({ name, text, tracks }, onProgress = () => {}) => {
+  const importPlaylist = async ({ name, text, tracks, tracksNeeded }, onProgress = () => {}) => {
     const response = await fetch(`${serverUrl}/api/playlists/import`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ name, text, tracks, guestId, async: true })
+      body: JSON.stringify({ name, text, tracks, guestId, tracksNeeded, async: true })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -328,11 +328,11 @@ export function SocketProvider({ children }) {
     return data;
   };
 
-  const importSpotifyPlaylist = async (playlistId, onProgress = () => {}) => {
+  const importSpotifyPlaylist = async (playlistId, tracksNeeded, onProgress = () => {}) => {
     const response = await fetch(`${serverUrl}/api/spotify/import`, {
       method: 'POST',
       headers: spotifyHeaders(true),
-      body: JSON.stringify({ playlistId, guestId, async: true })
+      body: JSON.stringify({ playlistId, guestId, tracksNeeded, async: true })
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw handleSpotifyError(response, data);

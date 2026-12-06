@@ -36,16 +36,31 @@ export async function buildImportedPlaylist({
   batchSize,
   maxPlayableTracks = MAX_IMPORT_TRACKS,
   maxChecks = 180,
+  targetPlayableTracks = 10,
   maxEntries,
   shuffleFn = shuffleTracks,
   onProgress
 }) {
   const parsed = parseTrackList({ text, tracks, maxEntries });
+  const requested = Math.max(1, Math.min(maxPlayableTracks, Number(targetPlayableTracks) || 10));
+  const uniqueCount = parsed.tracks.length;
+  const desiredPool = Math.min(
+    maxPlayableTracks,
+    uniqueCount <= maxPlayableTracks
+      ? uniqueCount
+      : Math.max(requested * 4, requested + 10, 40)
+  );
+  const poolTarget = Math.max(MIN_PLAYABLE_TRACKS, desiredPool);
+  const checkBudget = Math.min(
+    Math.max(uniqueCount, 1),
+    Math.max(poolTarget + 10, requested * 2, 20),
+    Math.max(maxChecks, poolTarget)
+  );
   const resolution = await resolvePlaylistPreviews(parsed.tracks, {
     resolver,
     batchSize,
-    maxChecks,
-    targetPlayable: maxPlayableTracks,
+    maxChecks: checkBudget,
+    targetPlayable: poolTarget,
     shuffleFn,
     onProgress
   });
@@ -69,6 +84,8 @@ export async function buildImportedPlaylist({
     checked: resolution.checked,
     notChecked: resolution.notChecked,
     stoppedEarly: resolution.stoppedEarly,
+    targetPlayableTracks: requested,
+    playablePoolTarget: poolTarget,
     playable: snapshotTracks.length,
     unavailable: resolution.unavailable.length,
     failed: resolution.failed.length,

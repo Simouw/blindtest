@@ -16,10 +16,10 @@ import { isAllowedMediaUrl } from '../playlistRegistry.js';
 import { PlaylistImportError } from './parsePlaylist.js';
 
 const ITUNES_SEARCH_URL = 'https://itunes.apple.com/search';
-export const RESOLVE_BATCH_SIZE = 20;
-const MAX_ATTEMPTS = 3;
+export const RESOLVE_BATCH_SIZE = 3;
+const MAX_ATTEMPTS = 4;
 const DEFAULT_TIMEOUT_MS = 8_000;
-const MAX_RETRY_AFTER_MS = 10_000;
+const MAX_RETRY_AFTER_MS = 20_000;
 const CACHE_LIMIT = 2_000;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -183,6 +183,7 @@ export async function resolvePlaylistPreviews(tracks, {
   batchSize = RESOLVE_BATCH_SIZE,
   maxChecks = 180,
   targetPlayable = 60,
+  batchDelayMs = 200,
   shuffleFn = shuffleTracks,
   onProgress = () => {}
 } = {}) {
@@ -237,6 +238,7 @@ export async function resolvePlaylistPreviews(tracks, {
     });
 
     if (playable.length >= target) break;
+    if (batchDelayMs > 0 && offset + batchSize < queue.length) await sleep(batchDelayMs);
   }
 
   return {

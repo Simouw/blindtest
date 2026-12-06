@@ -247,10 +247,10 @@ test('async import jobs report progress and return a preview-free playlist', asy
   assert.match(jobId, /^impjob_/);
 
   let job = null;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     job = await (await fetch(`${url}/api/imports/${jobId}`)).json();
     if (job.status !== 'running') break;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.equal(job.status, 'done');
   assert.equal(job.result.summary.playable, 20);

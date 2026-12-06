@@ -202,6 +202,8 @@ test('buildImportedPlaylist reports discovered, playable, unavailable and duplic
     checked: 8,
     notChecked: 0,
     stoppedEarly: false,
+    targetPlayableTracks: 10,
+    playablePoolTarget: 8,
     playable: 7,
     unavailable: 1,
     failed: 0,
@@ -303,7 +305,27 @@ test('large imported playlists are capped to the playable snapshot size', async 
 
   assert.equal(result.tracks.length, 12);
   assert.equal(result.summary.playable, 12);
-  assert.equal(result.summary.checked, 20);
-  assert.equal(result.summary.notChecked, 280);
+  assert.equal(result.summary.checked, 12);
+  assert.equal(result.summary.notChecked, 288);
   assert.equal(result.summary.stoppedEarly, true);
+});
+
+test('preview resolution is bounded by the requested game size, not the whole playlist', async () => {
+  const tracks = makePlayableTracks(250).map(track => ({ artist: track.artist, title: track.title }));
+  const result = await buildImportedPlaylist({
+    name: 'Large game mix',
+    tracks,
+    targetPlayableTracks: 10,
+    maxPlayableTracks: 60,
+    maxChecks: 180,
+    resolver: async track => ({
+      previewUrl: `https://audio-ssl.itunes.apple.com/${encodeURIComponent(track.title)}.m4a`,
+      artworkUrl: null
+    })
+  });
+  assert.ok(result.tracks.length >= 10);
+  assert.ok(result.tracks.length <= 60);
+  assert.ok(result.summary.checked <= 50);
+  assert.equal(result.summary.targetPlayableTracks, 10);
+  assert.ok(result.summary.notChecked > 200);
 });

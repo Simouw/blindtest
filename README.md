@@ -287,7 +287,7 @@ npm run client   # frontend only
 | `GUESS_RATE_LIMIT` | server | `80` | Guesses per socket per 10 s |
 | `CHAT_RATE_LIMIT` | server | `15` | Chats per socket per 10 s |
 | `SETTINGS_RATE_LIMIT` | server | `40` | Settings updates per socket per 10 s |
-| `IMPORT_BATCH_SIZE` | server | `20` | Preview-resolution page size |
+| `IMPORT_BATCH_SIZE` | server | `3` | Preview-resolution page size |
 | `SPOTIFY_CLIENT_ID` | server | empty | Enables the Spotify metadata importer |
 | `SPOTIFY_CLIENT_SECRET` | server | empty | Recommended for confidential token exchange |
 | `SPOTIFY_REDIRECT_URI` | server | local callback | Must exactly match the Spotify dashboard |

@@ -142,10 +142,10 @@ test('complete Spotify OAuth, playlist selection, import, room creation and game
   assert.equal(importStart.status, 202);
   const { jobId } = await importStart.json();
   let job = null;
-  for (let attempt = 0; attempt < 100; attempt++) {
+  for (let attempt = 0; attempt < 300; attempt++) {
     job = await (await fetch(`${url}/api/imports/${jobId}`)).json();
     if (job.status !== 'running') break;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.equal(job.status, 'done');
   assert.equal(job.result.summary.playable, 8);

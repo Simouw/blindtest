@@ -69,7 +69,7 @@ export function createBlindtestServer({
   playlistRegistry,
   spotifyService,
   country = process.env.ITUNES_COUNTRY || 'US',
-  importBatchSize = envInt('IMPORT_BATCH_SIZE', 20),
+  importBatchSize = envInt('IMPORT_BATCH_SIZE', 3),
   logger = console
 } = {}) {
   const app = express();
@@ -118,6 +118,7 @@ export function createBlindtestServer({
       maxPlayableTracks: maxImportTracks,
       maxChecks: maxImportChecks,
       maxEntries: maxImportEntries,
+      targetPlayableTracks: body.tracksNeeded,
       onProgress
     });
     const playlist = registry.createImported({
@@ -297,6 +298,7 @@ export function createBlindtestServer({
       maxPlayableTracks: maxImportTracks,
       maxChecks: maxImportChecks,
       maxEntries: maxImportEntries,
+      targetPlayableTracks: body.tracksNeeded,
       onProgress: progress => onProgress({ ...progress, phase: 'previews' })
     });
     const playlist = registry.createImported({

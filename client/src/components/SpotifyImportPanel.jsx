@@ -14,7 +14,7 @@ function progressCopy(progress) {
   return 'Starting the import.';
 }
 
-export default function SpotifyImportPanel({ imported, onImported, onConnect, onSelect, disabled = false }) {
+export default function SpotifyImportPanel({ imported, onImported, onConnect, onSelect, tracksNeeded = 10, disabled = false }) {
   const { spotifySession, spotifyStatus, spotifyPlaylists, importSpotifyPlaylist, disconnectSpotify } = useSocket();
   const [status, setStatus] = useState(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
@@ -69,7 +69,7 @@ export default function SpotifyImportPanel({ imported, onImported, onConnect, on
     if (!selected || importing || disabled) return;
     setImporting(true); setError(''); setProgress(null);
     try {
-      const result = await importSpotifyPlaylist(selected.id, setProgress);
+      const result = await importSpotifyPlaylist(selected.id, tracksNeeded, setProgress);
       onImported(result.playlist, result);
     } catch (importError) {
       setError(importError.message || 'The Spotify playlist could not be imported.');

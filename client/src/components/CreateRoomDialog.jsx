@@ -109,7 +109,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
     setImporting(true); setImportError(''); setImportErrorDetails(null); setImported(null); setImportProgress(null);
     try {
       const result = await importPlaylist(
-        { name: importName.trim() || `${nickname || 'Host'}'s playlist`, text: importText },
+        { name: importName.trim() || `${nickname || 'Host'}'s playlist`, text: importText, tracksNeeded: effectiveSettings.rounds },
         progress => setImportProgress(progress)
       );
       setImported(result.playlist);
@@ -230,6 +230,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
         <SpotifyImportPanel
           imported={activeImported}
           disabled={pending}
+          tracksNeeded={effectiveSettings.rounds}
           onConnect={() => {
             saveSpotifyDraft({ roomName, settings: effectiveSettings, selected: 'spotify' });
             startSpotifyAuth();
