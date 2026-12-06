@@ -3,7 +3,7 @@ import { AlertCircle, ArrowRight, Check, FileText, Loader2, Music2, Search, Sett
 import { useSocket } from '../context/SocketContext';
 import { nicknameError } from '../lib/identity';
 import {
-  DEFAULT_PRIVATE_SETTINGS,
+  SETTINGS_LIMITS,
   clampSettings,
   defaultSettingsForPlaylist,
   loadPrivateSettings,
@@ -184,7 +184,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
 
   const selectedRoom = rooms.find(candidate => candidate.playlistId === selected && candidate.isDefault);
   const playlistTrackCount = ['import', 'spotify'].includes(selected)
-    ? (activeImported?.summary?.playable || activeImported?.tracks?.length || DEFAULT_PRIVATE_SETTINGS.rounds)
+    ? (activeImported?.summary?.playable || activeImported?.tracks?.length || SETTINGS_LIMITS.rounds.max)
     : (selectedRoom?.totalCatalogTracks || 250);
   const maxRounds = maxRoundsForPlaylist(playlistTrackCount);
   const effectiveSettings = clampSettings(settings, maxRounds);
