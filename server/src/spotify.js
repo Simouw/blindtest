@@ -482,23 +482,28 @@ export class SpotifyService {
 
   async getPlaylistTracks(session, playlistId, { onProgress = () => {} } = {}) {
     const playlist = await this.getPlaylist(session, playlistId);
-    const total = playlist.trackCount;
+    let total = playlist.trackCount;
     const pageSize = 100;
     const pagesNeeded = Math.max(1, Math.ceil(Math.min(total || pageSize, this.maxTracks) / pageSize));
     const totalPages = Math.max(1, Math.ceil((total || pageSize) / pageSize));
     const offsets = [];
-    if (totalPages <= pagesNeeded) {
-      for (let page = 0; page < pagesNeeded; page++) offsets.push(page * pageSize);
-    } else {
-      for (let index = 0; index < pagesNeeded; index++) {
-        const offset = Math.floor(index * Math.max(0, total - pageSize) / Math.max(1, pagesNeeded - 1));
-        offsets.push(Math.max(0, Math.min(total - 1, offset)));
+    if (total > 0) {
+      if (totalPages <= pagesNeeded) {
+        for (let page = 0; page < pagesNeeded; page++) offsets.push(page * pageSize);
+      } else {
+        for (let index = 0; index < pagesNeeded; index++) {
+          const offset = Math.floor(index * Math.max(0, total - pageSize) / Math.max(1, pagesNeeded - 1));
+          offsets.push(Math.max(0, Math.min(total - 1, offset)));
+        }
       }
+    } else {
+      offsets.push(0);
     }
 
     const tracks = [];
     let skipped = 0;
     let fetched = 0;
+    const totalUnknown = total === 0;
     for (let index = 0; index < offsets.length; index++) {
       const offset = offsets[index];
       let page;
@@ -511,12 +516,18 @@ export class SpotifyService {
           throw error;
         }
       }
+      if (totalUnknown && !total && Number(page.total) > 0) total = Number(page.total);
       for (const entry of page.items || []) {
         const track = normalizeSpotifyTrack(entry);
         if (track) tracks.push(track);
         else skipped++;
       }
       fetched += page.items?.length || 0;
+      if (totalUnknown && total > 0) {
+        while (offsets.length < Math.ceil(Math.min(total, this.maxTracks) / pageSize)) {
+          offsets.push(offsets.length * pageSize);
+        }
+      }
       onProgress({
         phase: 'tracks',
         processed: index + 1,
@@ -528,12 +539,12 @@ export class SpotifyService {
     }
 
     return {
-      playlist,
+      playlist: { ...playlist, trackCount: total || playlist.trackCount },
       tracks: tracks.slice(0, this.maxTracks),
       skipped,
       fetched,
       total,
-      truncated: total > tracks.length || fetched < total
+      truncated: total > tracks.length || (fetched < total && total > 0)
     };
   }
 
