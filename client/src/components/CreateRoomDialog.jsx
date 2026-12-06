@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { AlertCircle, ArrowRight, Check, FileText, Loader2, Music2, Search, Settings2, Sparkles, Upload, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, ExternalLink, FileText, Loader2, Music2, Search, Settings2, Sparkles, Upload, X } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { nicknameError } from '../lib/identity';
 import {
@@ -15,7 +15,7 @@ import {
 import { RoomSettingsFields } from './RoomSettingsFields';
 import SpotifyImportPanel from './SpotifyImportPanel';
 import { lockDialogScroll, unlockDialogScroll } from '../lib/dialog';
-import { clearSpotifyDraft, loadSpotifyDraft, saveSpotifyDraft, startSpotifyAuth } from '../lib/spotify';
+import { clearSpotifyDraft, loadSpotifyDraft, saveSpotifyDraft, startSpotifyAuth, EXPORTIFY_URL, SPOTIFY_IMPORT_UI_ENABLED } from '../lib/spotify';
 
 export const BUILT_IN_OPTIONS = [
   { id: 'rap_us', title: 'Rap US', subtitle: 'Classics & current', theme: 'rap' },
@@ -214,7 +214,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
           })}
           <button type="button" className={'choice-card spotify-choice' + (selected === 'spotify' ? ' selected' : '')} aria-pressed={selected === 'spotify'} onClick={() => setSelected('spotify')}>
             <span className="choice-cover spotify-cover" aria-hidden="true"><Music2 size={25} /></span>
-            <span className="choice-copy"><strong>Import from Spotify</strong><small>Browse your personal playlists</small><em>{importedSource === 'spotify' && imported ? `${imported.summary.playable} playable tracks` : 'Spotify metadata'}</em></span>
+            <span className="choice-copy"><strong>Import from Spotify</strong><small>{SPOTIFY_IMPORT_UI_ENABLED ? 'Browse your personal playlists' : 'Temporarily unavailable — use CSV'}</small><em>{importedSource === 'spotify' && imported ? `${imported.summary.playable} playable tracks` : 'Spotify metadata'}</em></span>
             {selected === 'spotify' && <Check className="choice-check" size={16} />}
           </button>
           <button type="button" className={'choice-card import-choice' + (selected === 'import' ? ' selected' : '')} aria-pressed={selected === 'import'} onClick={() => setSelected('import')}>
@@ -245,6 +245,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
             if (importedSource === 'spotify') { setImported(null); setImportedSource(''); }
             setSpotifyMeta(null);
           }}
+          onUseCsv={() => setSelected('import')}
         />
         {activeImported && <>
           <Summary summary={activeImported.summary} />
@@ -261,6 +262,10 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
 
       {selected === 'import' && <section className="import-panel" aria-labelledby="import-heading">
         <div className="import-panel-heading"><div><span className="eyebrow">CUSTOM TRACK LIST</span><h3 id="import-heading">Bring your own songs</h3></div>{activeImported && <span className="import-ready"><Check size={13} />Ready</span>}</div>
+        <div className="exportify-callout">
+          <div><span className="eyebrow">SPOTIFY PLAYLIST → CSV</span><strong>Export it with Exportify, then drop the CSV here.</strong><p>Exportify opens in a new tab and gives you a CSV Blindtest can read automatically.</p></div>
+          <a className="button secondary" href={EXPORTIFY_URL} target="_blank" rel="noreferrer"><ExternalLink size={15} />Open Exportify</a>
+        </div>
         <p className="import-help">One song per line as <code>Artist - Title</code>, or a CSV with <code>Track Name</code> and <code>Artist Name(s)</code> columns. We validate each track against licensed 30-second previews.</p>
         <div className={`import-dropzone ${dragging ? 'is-dragging' : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={dropFile}>
           <FileText size={18} />

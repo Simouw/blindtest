@@ -5,6 +5,13 @@ const DRAFT_KEY = 'blindtest_spotify_draft';
 const OPEN_FLAG = 'blindtest_open_spotify_import';
 const ERROR_KEY = 'blindtest_spotify_error';
 
+// Temporary UX switch: the development-mode Spotify app cannot read playlists
+// without the owner's Premium subscription. Keep the backend integration in
+// place, but route users to the CSV path until the Spotify account is eligible.
+export const SPOTIFY_IMPORT_UI_ENABLED = false;
+export const EXPORTIFY_URL = 'https://exportify.app/';
+export const SPOTIFY_SUBSCRIPTION_MESSAGE = 'broke ass mf didnt pay for his spotify subscription';
+
 function sessionStore() {
   try { return window.sessionStorage; } catch { return null; }
 }

@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, ExternalLink, Loader2, LogOut, Music2, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
-import { takeSpotifyError } from '../lib/spotify';
+import {
+  EXPORTIFY_URL,
+  SPOTIFY_IMPORT_UI_ENABLED,
+  SPOTIFY_SUBSCRIPTION_MESSAGE,
+  takeSpotifyError
+} from '../lib/spotify';
 
 function progressCopy(progress) {
   if (!progress) return 'Preparing the Spotify import.';
@@ -14,10 +19,10 @@ function progressCopy(progress) {
   return 'Starting the import.';
 }
 
-export default function SpotifyImportPanel({ imported, onImported, onConnect, onSelect, tracksNeeded = 10, disabled = false }) {
+export default function SpotifyImportPanel({ imported, onImported, onConnect, onSelect, onUseCsv, tracksNeeded = 10, disabled = false }) {
   const { spotifySession, spotifyStatus, spotifyPlaylists, importSpotifyPlaylist, disconnectSpotify } = useSocket();
   const [status, setStatus] = useState(null);
-  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [loadingStatus, setLoadingStatus] = useState(!SPOTIFY_IMPORT_UI_ENABLED);
   const [playlists, setPlaylists] = useState([]);
   const [loadingPlaylists, setLoadingPlaylists] = useState(false);
   const [query, setQuery] = useState('');
@@ -27,6 +32,7 @@ export default function SpotifyImportPanel({ imported, onImported, onConnect, on
   const [error, setError] = useState(() => takeSpotifyError());
 
   useEffect(() => {
+    if (!SPOTIFY_IMPORT_UI_ENABLED) { setLoadingStatus(false); return; }
     let active = true;
     setLoadingStatus(true);
     spotifyStatus()
@@ -78,6 +84,20 @@ export default function SpotifyImportPanel({ imported, onImported, onConnect, on
       setImporting(false);
     }
   };
+
+  if (!SPOTIFY_IMPORT_UI_ENABLED) {
+    return <div className="spotify-state spotify-state-warning spotify-unavailable">
+      <AlertCircle size={20} />
+      <div>
+        <strong>{SPOTIFY_SUBSCRIPTION_MESSAGE}</strong>
+        <p>Spotify import is temporarily unavailable. Use Exportify to export your playlist as a CSV, then import it below.</p>
+        <div className="spotify-unavailable-actions">
+          <a className="button secondary" href={EXPORTIFY_URL} target="_blank" rel="noreferrer"><ExternalLink size={14} />Open Exportify</a>
+          <button type="button" className="button primary" onClick={onUseCsv}>Use CSV import</button>
+        </div>
+      </div>
+    </div>;
+  }
 
   if (loadingStatus) {
     return <div className="spotify-state" role="status"><Loader2 className="spin" size={18} /><div><strong>Checking Spotify connection…</strong></div></div>;
