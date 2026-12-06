@@ -7,7 +7,8 @@ points. Built with Node.js, Socket.io, React and Vite.
 - **Three built-in playlists** — Rap US, 2000s Pop, Emo & Alt — with 250 tracks each.
 - **Temporary private rooms** with unpredictable invitation links, short codes and host-configurable game settings.
 - **Guest identity only** — a nickname is enough; there are no accounts.
-- **Custom track lists** — paste `Artist - Title` lines, drop an Exportify CSV, and the server validates every track against licensed 30-second previews.
+- **Custom track lists** — paste `Artist - Title` lines, drop an Exportify CSV, or import your Spotify playlists (metadata only); playback still uses licensed Apple previews.
+- **Spotify import** — read-only OAuth, playlist search/selection, paginated metadata import and the existing preview pipeline; guests never need Spotify.
 - **6-second hint window by default** — the last-chance artist/title/year clue can be configured or disabled in private rooms.
 - **10 rounds per game** by default (or all playable tracks for a short custom list), 30 seconds each, with a 4-second reveal.
 - **Typo-tolerant answers** using Levenshtein distance.
@@ -172,34 +173,57 @@ Exportify CSV files are detected automatically. Drop the file (or choose it)
 and the `Track Name`, `Artist Name(s)`, `Album Name`, `Album Release Date` and
 `ISRC` columns are mapped into the same model.
 
-### Why there is no direct Spotify import
+### Spotify playlist import
 
-**Spotify is not integrated, on purpose.** The Spotify Developer Policy
-(effective 15 May 2025) prohibits games, including trivia quizzes:
+Spotify is used **only as a playlist metadata provider**. Audio always uses the
+existing Apple iTunes preview resolver; no Spotify audio, preview URL or
+playback SDK is involved, and invited players never connect Spotify.
 
-> III.2 — Do not create a game, including trivia quizzes.
+The flow is: private room creation → “Import from Spotify” → read-only OAuth →
+playlist search/selection → paginated track metadata → existing normalized
+import job and preview resolution → configured private room.
 
-The metadata-only architecture was re-evaluated explicitly: Spotify playlist
-discovery → track metadata → Apple previews → Blindtest game. The game
-restriction is activity-based, not audio-based. Using Spotify OAuth or the API
-to retrieve playlist metadata for a quiz is still building a game with the
-Spotify Platform. Section III.5 also restricts mixing content from another
-service (here, Apple audio) into the same product. Missing Spotify previews and
-Premium-only playback are additional reasons an audio integration would fail,
-but they are **not** the reason metadata-only integration is refused.
+Implementation details:
 
-We therefore did **not** fake an OAuth flow or ship a disabled “connect Spotify”
-button. The compliant path is a first-class **Exportify CSV import**: the user
-exports their own playlist outside Blindtest, drops the CSV into the creation
-dialog, and Blindtest normalizes the columns and resolves Apple previews. That
-file path does not call Spotify, receive Spotify tokens, or establish a Spotify
-integration. See [docs/spotify.md](docs/spotify.md) for the exact evidence,
-authorization requirements and licensed alternatives.
+- Authorization Code with PKCE, state nonce and optional server-side client
+  secret; scopes are only `playlist-read-private playlist-read-collaborative`.
+- Spotify access and refresh tokens are kept in server memory. The browser only
+  receives an opaque, short-lived import session in the URL fragment, which is
+  moved into `sessionStorage` and removed from the address bar.
+- Access tokens refresh automatically. Playlist and track endpoints are
+  paginated; 429/5xx/401 responses are retried/refreshed with bounds.
+- Playlist metadata is bounded (`SPOTIFY_MAX_PLAYLISTS`, `SPOTIFY_MAX_TRACKS`)
+  and then passes through the same 180-preview-check sampling and snapshot
+  pipeline as CSV imports.
+- OAuth cancellation, expiry, invalid state, missing configuration, unavailable
+  tracks and provider errors all return to the creation dialog with a message.
 
-Exportify's MIT-licensed request/pagination approach informed the server-side
-importer (Retry-After handling, bounded pages, null/local item filtering, large
-library sampling). No Spotify code is executed by Blindtest. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+#### Spotify Developer Dashboard setup
+
+1. Create an app at <https://developer.spotify.com/dashboard>.
+2. Add these **Redirect URIs** exactly:
+   - Local: `http://localhost:3001/api/spotify/callback`
+   - Production: `https://blindtest-3oj0.onrender.com/api/spotify/callback`
+3. Request only `playlist-read-private` and `playlist-read-collaborative`.
+4. Add the Spotify account that will test the app to the development-mode user
+   allow-list, or request whatever provider access your deployment requires.
+5. Set the backend environment:
+   - `SPOTIFY_CLIENT_ID`
+   - `SPOTIFY_CLIENT_SECRET` (recommended; PKCE works without it)
+   - `SPOTIFY_REDIRECT_URI` (must match the dashboard exactly)
+   - `SPOTIFY_ALLOWED_ORIGINS` (e.g. `http://localhost:5173,https://blindtest.c-mo.fr`)
+6. Restart/redeploy the backend. No Spotify variables are needed on Vercel.
+
+Brief provider note: Spotify's Developer Policy restricts using the platform in
+games and can require written approval for this use case. The integration is
+implemented against the official API and scopes; confirm account/application
+eligibility with Spotify before relying on it in production. See
+[docs/spotify.md](docs/spotify.md) for the short operational note.
+
+Spotify's MIT-licensed Exportify source informed the PKCE, pagination,
+Retry-After and normalization approach. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). CSV import remains available as
+an independent fallback.
 
 ## Tech stack
 
@@ -264,10 +288,18 @@ npm run client   # frontend only
 | `CHAT_RATE_LIMIT` | server | `15` | Chats per socket per 10 s |
 | `SETTINGS_RATE_LIMIT` | server | `40` | Settings updates per socket per 10 s |
 | `IMPORT_BATCH_SIZE` | server | `20` | Preview-resolution page size |
+| `SPOTIFY_CLIENT_ID` | server | empty | Enables the Spotify metadata importer |
+| `SPOTIFY_CLIENT_SECRET` | server | empty | Recommended for confidential token exchange |
+| `SPOTIFY_REDIRECT_URI` | server | local callback | Must exactly match the Spotify dashboard |
+| `SPOTIFY_ALLOWED_ORIGINS` | server | local + production | Comma-separated browser origins allowed through OAuth |
+| `SPOTIFY_SESSION_TTL_MS` | server | `7200000` | Unused Spotify import-session lifetime |
+| `SPOTIFY_MAX_PLAYLISTS` | server | `500` | Playlist-list pagination cap |
+| `SPOTIFY_MAX_TRACKS` | server | `2000` | Metadata track pagination/sampling cap |
+| `SPOTIFY_RATE_LIMIT` | server | `90` | Spotify API requests per IP per minute |
 | `VITE_SERVER_URL` | client | empty | Socket.io/API origin; empty means same origin |
 
-Secrets are not used by Blindtest. Do not put provider tokens in the repository
-or in client build variables.
+Spotify secrets belong only in the backend environment. Never add them to
+`VITE_*` variables or commit a filled `.env`.
 
 ## How a game works
 
@@ -310,6 +342,7 @@ The server suite covers:
 - room expiration/cleanup and timer teardown;
 - duplicate score prevention and answer-leakage checks;
 - CSV/plain parsing, full Exportify header detection, deduplication, unavailable/insufficient tracks;
+- Spotify OAuth state/PKCE, callback cancellation, token refresh, playlist/track pagination, 429 retry, playlist import jobs and the complete Spotify-to-room journey with mocked provider responses;
 - large-playlist sampling, preview-check budgets and async import jobs;
 - 6-second default and configurable hint timing, disabled hints, round counts/durations, shuffle, late-join and player-limit settings;
 - settings validation, host-only updates, real-time synchronization, reset and active-game locking;
@@ -317,10 +350,12 @@ The server suite covers:
 - the existing gameplay regression suite.
 
 Provider responses are mocked in automated tests. The Apple preview resolver
-has also been exercised against the live iTunes Search API with a six-track
-list; that validates preview resolution, not Spotify (which is intentionally
-not integrated). There is no live Spotify credential test because no Spotify
-OAuth or Web API integration exists.
+has also been exercised against the live iTunes Search API. Spotify’s live
+OAuth/API connection requires the app credentials and allow-listed test user
+described above; it has **not** been claimed as live-verified without them.
+The Spotify import was exercised through the complete browser flow against a
+local mock provider, including playlist selection, async import, settings and
+room creation.
 
 ### Manual browser check
 
@@ -334,6 +369,7 @@ OAuth or Web API integration exists.
 6. Leave and rejoin to verify host transfer and the lobby discovery copy.
 7. Create a room from a pasted/Exportify CSV track list; verify the import summary, settings, and that the room refuses fewer than five playable tracks.
 8. Edit settings from the host lobby and verify a second client sees the summary update.
+9. With Spotify credentials configured, create a private room → Import from Spotify → authorize → search/select a playlist → import → create and start the room.
 
 ## Deployment
 
@@ -403,6 +439,7 @@ blindtest/
 │   │   ├── roomSettings.js      # Authoritative private-room settings
 │   │   ├── playlistRegistry.js  # Built-in + imported playlist snapshots
 │   │   ├── rateLimiter.js       # Process-local sliding windows
+│   │   ├── spotify.js           # OAuth PKCE, token refresh, playlist metadata
 │   │   ├── fuzzyMatch.js        # Normalization and Levenshtein matching
 │   │   ├── import/              # Parser, resolver, job store, import service
 │   │   └── data/playlists.js    # Three 250-track catalogs
@@ -427,16 +464,20 @@ blindtest/
 ## Data and audio
 
 Built-in metadata and artwork are curated by hand. Imported metadata is supplied
-by the host and matched to Apple's public 30-second preview API; no audio files
-are stored in this repository, and no third-party audio is scraped or
-downloaded. Preview URLs are external and may expire or differ by storefront
-(`ITUNES_COUNTRY`). Resolved playable tracks are snapshotted per room.
+by the host (CSV/track list) or read through the user-authorized Spotify API, then
+matched to Apple's public 30-second preview API. No audio files are stored in
+this repository, and no third-party audio is scraped or downloaded. Preview URLs
+are external and may expire or differ by storefront (`ITUNES_COUNTRY`). Resolved
+playable tracks are snapshotted per room.
 
 ## Known limitations
 
-- Spotify direct import is not available and is not represented as a working
-  feature. Metadata-only integration is still covered by the game restriction;
-  use the first-class Exportify CSV path. See [docs/spotify.md](docs/spotify.md).
+- Spotify live validation requires provider credentials, an exact dashboard
+  redirect URI and an allow-listed test user. The integration is implemented and
+  tested with mocked Spotify responses, but those credentials are not present in
+  this environment, so live access is not claimed.
+- Spotify's Developer Policy can restrict game/quiz usage; confirm application
+  eligibility with Spotify before production use.
 - Apple previews are 30-second AAC clips, not full tracks. Some tracks have no
   preview, may be region-restricted, or may change availability over time.
 - Imported playlists are validated against Apple's catalog, so a track that is

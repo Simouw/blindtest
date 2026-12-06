@@ -2,11 +2,12 @@
 
 ## Exportify
 
-Blindtest's server-side playlist importer was informed by the architecture of
-[Exportify](https://github.com/watsonbox/exportify), in particular its bounded
-pagination, `Retry-After` handling, token-safe error reporting and
-playlist-item normalization. No Exportify client code is bundled or executed by
-Blindtest, and Blindtest does not call the Spotify API.
+Blindtest's Spotify metadata importer was informed by the architecture of
+[Exportify](https://github.com/watsonbox/exportify). The server-side PKCE
+code-verifier/challenge helpers, bounded pagination, `Retry-After` handling,
+token-safe error reporting and playlist-item normalization adapt Exportify's
+MIT-licensed implementation. The browser side is Blindtest's own; no Exportify
+client bundle is executed, and Spotify audio is never used.
 
 Exportify is distributed under the MIT License:
 
