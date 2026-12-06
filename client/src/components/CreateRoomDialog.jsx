@@ -69,6 +69,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
   const [importErrorDetails, setImportErrorDetails] = useState(null);
   const [imported, setImported] = useState(null);
   const [importedSource, setImportedSource] = useState('');
+  const [spotifyMeta, setSpotifyMeta] = useState(null);
   const [filter, setFilter] = useState('');
   const [touched, setTouched] = useState(false);
   const [settings, setSettings] = useState(loadPrivateSettings);
@@ -233,17 +234,20 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
             saveSpotifyDraft({ roomName, settings: effectiveSettings, selected: 'spotify' });
             startSpotifyAuth();
           }}
-          onImported={playlist => {
+          onImported={(playlist, result) => {
             setImported(playlist);
             setImportedSource('spotify');
+            setSpotifyMeta(result?.spotify || null);
             setSelected('spotify');
           }}
           onSelect={() => {
             if (importedSource === 'spotify') { setImported(null); setImportedSource(''); }
+            setSpotifyMeta(null);
           }}
         />
         {activeImported && <>
           <Summary summary={activeImported.summary} />
+          {spotifyMeta?.truncated && <p className="import-more">Spotify reported {spotifyMeta.sourceTrackCount} tracks; sampled {spotifyMeta.fetchedTracks} metadata entries to keep the import bounded.</p>}
           {activeImported.summary?.stoppedEarly && <p className="import-more">Large playlist: checked {activeImported.summary.checked} tracks and stopped after finding enough playable previews. {activeImported.summary.notChecked} entries were not checked.</p>}
           {activeImported.tracks?.length > 0 && <div className="import-tracks-preview">
             <div className="import-tracks-tools"><strong>{activeImported.name}</strong><label className="import-search"><Search size={14} /><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search imported tracks" aria-label="Search imported tracks" /></label></div>
