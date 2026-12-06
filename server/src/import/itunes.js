@@ -74,6 +74,13 @@ async function fetchJson(url, { fetchImpl, timeoutMs, retryDelayMs, attempt = 1 
     }
 
     if (!response.ok) {
+      if (response.status === 403) {
+        throw new PlaylistImportError(
+          'The preview service refused this server (403). It may be rate-limiting imports; try again in a few minutes.',
+          'provider_forbidden',
+          { status: response.status }
+        );
+      }
       throw new PlaylistImportError('The preview service rejected the import.', 'provider_refused', { status: response.status });
     }
 
@@ -191,6 +198,7 @@ export async function resolvePlaylistPreviews(tracks, {
   const playable = [];
   const unavailable = [];
   const failed = [];
+  const failedReasons = {};
   const checkLimit = Math.max(1, Math.min(tracks.length, Number(maxChecks) || tracks.length));
   const queue = tracks.length > checkLimit ? shuffleFn(tracks).slice(0, checkLimit) : [...tracks];
   const target = Math.max(1, Number(targetPlayable) || checkLimit);
@@ -211,10 +219,12 @@ export async function resolvePlaylistPreviews(tracks, {
       if (error) {
         // A provider-wide failure should fail the import rather than silently
         // discard the rest of the playlist.
-        if (error.code === 'provider_rate_limited' || error.code === 'provider_unavailable' || error.code === 'provider_unreachable' || error.code === 'provider_invalid_response') {
+        if (error.code === 'provider_rate_limited' || error.code === 'provider_forbidden' || error.code === 'provider_unavailable' || error.code === 'provider_unreachable' || error.code === 'provider_invalid_response') {
           throw error;
         }
-        failed.push({ artist: track.artist, title: track.title, reason: error.code || 'error' });
+        const reason = error.code || 'error';
+        failed.push({ artist: track.artist, title: track.title, reason });
+        failedReasons[reason] = (failedReasons[reason] || 0) + 1;
       } else if (match) {
         playable.push({
           ...track,
@@ -245,6 +255,7 @@ export async function resolvePlaylistPreviews(tracks, {
     playable,
     unavailable,
     failed,
+    failedReasons,
     checked,
     notChecked: Math.max(0, tracks.length - checked),
     stoppedEarly: checked < tracks.length

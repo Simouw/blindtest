@@ -207,6 +207,7 @@ test('buildImportedPlaylist reports discovered, playable, unavailable and duplic
     playable: 7,
     unavailable: 1,
     failed: 0,
+    failedReasons: {},
     duplicatesRemoved: 1,
     invalid: 0
   });

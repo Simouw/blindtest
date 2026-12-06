@@ -48,7 +48,7 @@ export async function buildImportedPlaylist({
     maxPlayableTracks,
     uniqueCount <= maxPlayableTracks
       ? uniqueCount
-      : Math.max(requested * 4, requested + 10, 40)
+      : Math.max(requested * 2, 20)
   );
   const poolTarget = Math.max(MIN_PLAYABLE_TRACKS, desiredPool);
   const checkBudget = Math.min(
@@ -89,6 +89,7 @@ export async function buildImportedPlaylist({
     playable: snapshotTracks.length,
     unavailable: resolution.unavailable.length,
     failed: resolution.failed.length,
+    failedReasons: resolution.failedReasons,
     duplicatesRemoved: parsed.summary.duplicatesRemoved,
     invalid: parsed.summary.invalid
   };
