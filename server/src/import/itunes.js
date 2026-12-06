@@ -111,6 +111,7 @@ export function createPreviewResolver({
   country = 'US',
   timeoutMs = DEFAULT_TIMEOUT_MS,
   retryDelayMs = 300,
+  localLookup = null,
   now = Date.now
 } = {}) {
   if (typeof fetchImpl !== 'function') {
@@ -137,6 +138,19 @@ export function createPreviewResolver({
     const key = `${normalizeString(track.artist)}|${normalizeString(track.title)}|${country}`;
     const cached = cacheGet(key);
     if (cached !== undefined) return cached;
+
+    const local = typeof localLookup === 'function' ? localLookup(track.artist, track.title) : null;
+    if (local?.previewUrl && isAllowedMediaUrl(local.previewUrl)) {
+      const value = {
+        previewUrl: local.previewUrl,
+        artworkUrl: isAllowedMediaUrl(local.artworkUrl) ? local.artworkUrl : null,
+        album: local.album || '',
+        year: local.year || '',
+        itunesTrackId: local.id || ''
+      };
+      cacheSet(key, value);
+      return value;
+    }
 
     const query = `${track.artist} ${track.title}`;
     const url = `${ITUNES_SEARCH_URL}?term=${encodeURIComponent(query)}&entity=song&limit=10&country=${encodeURIComponent(country)}`;

@@ -330,3 +330,23 @@ test('preview resolution is bounded by the requested game size, not the whole pl
   assert.equal(result.summary.targetPlayableTracks, 10);
   assert.ok(result.summary.notChecked > 200);
 });
+
+test('built-in catalog previews are reused before calling the provider', async () => {
+  let calls = 0;
+  const resolver = createPreviewResolver({
+    retryDelayMs: 0,
+    localLookup: () => ({
+      id: 'rap-1',
+      previewUrl: 'https://audio-ssl.itunes.apple.com/built-in.m4a',
+      artworkUrl: 'https://is1-ssl.mzstatic.com/built-in.jpg',
+      year: '2002'
+    }),
+    fetchImpl: async () => {
+      calls++;
+      return response({ results: [] });
+    }
+  });
+  const match = await resolver({ artist: 'Eminem', title: 'Lose Yourself' });
+  assert.equal(calls, 0);
+  assert.equal(match.previewUrl, 'https://audio-ssl.itunes.apple.com/built-in.m4a');
+});

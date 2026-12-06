@@ -100,7 +100,11 @@ export function createBlindtestServer({
 
   const registry = playlistRegistry || new PlaylistRegistry();
   const gameManager = new GameManager(io, { ...gameManagerOptions, playlistRegistry: registry });
-  const resolver = previewResolver || createPreviewResolver({ fetchImpl, country });
+  const resolver = previewResolver || createPreviewResolver({
+    fetchImpl,
+    country,
+    localLookup: (artist, title) => registry.findBuiltInPreview(artist, title)
+  });
   const spotify = spotifyService || new SpotifyService({ fetchImpl });
   const maxImportTracks = Math.max(MIN_PLAYABLE_TRACKS, Math.min(200, envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS)));
   const maxImportChecks = Math.max(maxImportTracks, Math.min(1000, envInt('MAX_IMPORT_CHECKS', 180)));

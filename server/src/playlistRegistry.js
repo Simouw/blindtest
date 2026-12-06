@@ -106,6 +106,22 @@ export class PlaylistRegistry {
     this.importedTtlMs = importedTtlMs;
     this.maxImported = maxImported;
     this.imported = new Map(); // token -> playlist snapshot
+    this.builtInTrackIndex = new Map();
+    for (const playlist of Object.values(PLAYLISTS)) {
+      for (const track of playlist.tracks || []) {
+        const key = `${normalizeString(track.artist)}|${normalizeString(track.title)}`;
+        if (!this.builtInTrackIndex.has(key)) this.builtInTrackIndex.set(key, track);
+      }
+    }
+  }
+
+  /**
+   * Imported playlists often contain mainstream tracks already present in the
+   * built-in catalogs. Reusing their curated Apple previews avoids an external
+   * search request and survives temporary provider throttling.
+   */
+  findBuiltInPreview(artist, title) {
+    return this.builtInTrackIndex.get(`${normalizeString(artist)}|${normalizeString(title)}`) || null;
   }
 
   getPlaylist(playlistId) {
