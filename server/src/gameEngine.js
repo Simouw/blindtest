@@ -347,7 +347,7 @@ export class GameManager {
       name: sanitizeDisplayText(name, 40) || playlist.name,
       playlistId,
       playlistName: playlist.name,
-      playlistArtworkUrl: playlist.tracks.find(track => track.artworkUrl)?.artworkUrl || null,
+      playlistArtworkUrl: playlist.artworkUrl || playlist.tracks.find(track => track.artworkUrl)?.artworkUrl || null,
       isDefault,
       isPublic,
       importedOwnerKey,

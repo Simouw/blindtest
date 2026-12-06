@@ -12,6 +12,7 @@ import { PlaylistImportError, MAX_IMPORT_ENTRIES, MAX_IMPORT_TRACKS, MIN_PLAYABL
 import { clientAddress, clientKey, RateLimiter } from './rateLimiter.js';
 import { sanitizeAvatar, sanitizeDisplayText, sanitizeRoomName, validateNickname } from './identity.js';
 import { AUDIO_PREVIEW_SECONDS, DEFAULT_ROOM_SETTINGS, SETTINGS_LIMITS } from './roomSettings.js';
+import { SPOTIFY_SCOPES, SpotifyError, SpotifyService } from './spotify.js';
 
 function envInt(name, fallback) {
   const value = Number(process.env[name]);
@@ -66,6 +67,7 @@ export function createBlindtestServer({
   previewResolver,
   gameManagerOptions = {},
   playlistRegistry,
+  spotifyService,
   country = process.env.ITUNES_COUNTRY || 'US',
   importBatchSize = envInt('IMPORT_BATCH_SIZE', 20),
   logger = console
@@ -88,12 +90,18 @@ export function createBlindtestServer({
     res.setHeader('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
     next();
   });
-  app.use(cors({ origin: requestedOrigin(), methods: ['GET', 'POST'], maxAge: 86400 }));
+  app.use(cors({
+    origin: requestedOrigin(),
+    methods: ['GET', 'POST'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    maxAge: 86400
+  }));
   app.use(express.json({ limit: '2mb' }));
 
   const registry = playlistRegistry || new PlaylistRegistry();
   const gameManager = new GameManager(io, { ...gameManagerOptions, playlistRegistry: registry });
   const resolver = previewResolver || createPreviewResolver({ fetchImpl, country });
+  const spotify = spotifyService || new SpotifyService({ fetchImpl });
   const maxImportTracks = Math.max(MIN_PLAYABLE_TRACKS, Math.min(200, envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS)));
   const maxImportChecks = Math.max(maxImportTracks, Math.min(1000, envInt('MAX_IMPORT_CHECKS', 180)));
   const maxImportEntries = Math.max(100, Math.min(5000, envInt('MAX_IMPORT_ENTRIES', MAX_IMPORT_ENTRIES)));
@@ -137,6 +145,7 @@ export function createBlindtestServer({
   const chatLimiter = new RateLimiter({ limit: envInt('CHAT_RATE_LIMIT', 15), windowMs: 10 * 1000 });
   const codeLimiter = new RateLimiter({ limit: envInt('CODE_RATE_LIMIT', 30), windowMs: 60 * 1000 });
   const settingsLimiter = new RateLimiter({ limit: envInt('SETTINGS_RATE_LIMIT', 40), windowMs: 10 * 1000 });
+  const spotifyLimiter = new RateLimiter({ limit: envInt('SPOTIFY_RATE_LIMIT', 90), windowMs: 60 * 1000 });
 
   const sweeper = setInterval(() => {
     importLimiter.cleanup();
@@ -146,7 +155,9 @@ export function createBlindtestServer({
     chatLimiter.cleanup();
     codeLimiter.cleanup();
     settingsLimiter.cleanup();
+    spotifyLimiter.cleanup();
     importJobs.cleanup();
+    spotify.cleanup();
   }, 5 * 60 * 1000);
   sweeper?.unref?.();
 
@@ -159,8 +170,9 @@ export function createBlindtestServer({
       guestIdentity: true,
       temporaryRooms: true,
       customTrackLists: true,
-      spotifyImport: false,
-      spotifyImportReason: 'Spotify Developer Policy prohibits games, including trivia quizzes.',
+      spotifyImport: spotify.configured,
+      spotifyScopes: SPOTIFY_SCOPES,
+      spotifyConfigurationMissing: spotify.missingConfiguration,
       minPlayableTracks: MIN_PLAYABLE_TRACKS,
       maxImportTracks,
       maxImportChecks,
@@ -241,6 +253,172 @@ export function createBlindtestServer({
       return res.status(404).json({ error: 'That import job is no longer available.', code: 'job_not_found' });
     }
     res.json(job);
+  });
+
+  function spotifyErrorResponse(error, res) {
+    if (error instanceof SpotifyError) {
+      return res.status(error.status || 502).json({
+        error: error.message,
+        code: error.code,
+        ...error.details
+      });
+    }
+    const { status, body } = importErrorResponse(error);
+    return res.status(status).json(body);
+  }
+
+  function requireSpotifySession(req, res) {
+    const session = spotify.sessionFromHeader(req.headers.authorization);
+    if (!session) {
+      res.status(401).json({
+        error: 'Connect Spotify to browse and import your playlists.',
+        code: 'spotify_reconnect'
+      });
+      return null;
+    }
+    return session;
+  }
+
+  async function runSpotifyImport(session, body, onProgress = () => {}) {
+    const playlistId = typeof body.playlistId === 'string' ? body.playlistId.trim() : '';
+    if (!/^[A-Za-z0-9]{1,64}$/.test(playlistId)) {
+      throw new SpotifyError('Choose a valid Spotify playlist.', 'spotify_playlist_invalid', 400);
+    }
+    const spotifyData = await spotify.getPlaylistTracks(session, playlistId, { onProgress });
+    if (spotifyData.tracks.length === 0) {
+      throw new PlaylistImportError('This Spotify playlist has no readable tracks.', 'insufficient_tracks', { spotify: { playlistId } });
+    }
+    const built = await buildImportedPlaylist({
+      name: spotifyData.playlist.name,
+      description: spotifyData.playlist.description,
+      tracks: spotifyData.tracks,
+      resolver,
+      batchSize: importBatchSize,
+      maxPlayableTracks: maxImportTracks,
+      maxChecks: maxImportChecks,
+      maxEntries: maxImportEntries,
+      onProgress: progress => onProgress({ ...progress, phase: 'previews' })
+    });
+    const playlist = registry.createImported({
+      name: spotifyData.playlist.name,
+      description: spotifyData.playlist.description,
+      artworkUrl: spotifyData.playlist.artworkUrl,
+      source: 'spotify',
+      ownerKey: typeof body.guestId === 'string' ? body.guestId.slice(0, 80) : null,
+      tracks: built.tracks
+    });
+    return {
+      playlist: {
+        id: playlist.id,
+        name: playlist.name,
+        summary: built.summary,
+        tracks: playlist.tracks.map(publicTrackSummary)
+      },
+      summary: built.summary,
+      unavailable: built.unavailable,
+      spotify: {
+        playlistId: spotifyData.playlist.id,
+        name: spotifyData.playlist.name,
+        externalUrl: spotifyData.playlist.externalUrl,
+        artworkUrl: spotifyData.playlist.artworkUrl,
+        sourceTrackCount: spotifyData.total,
+        fetchedTracks: spotifyData.fetched,
+        truncated: spotifyData.truncated,
+        skipped: spotifyData.skipped
+      }
+    };
+  }
+
+  app.get('/api/spotify/status', (req, res) => {
+    const session = spotify.sessionFromHeader(req.headers.authorization);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...spotify.statusFor(session),
+      redirectUri: spotify.redirectUri || null,
+      requiredScopes: SPOTIFY_SCOPES,
+      missingConfiguration: spotify.missingConfiguration
+    });
+  });
+
+  app.get('/api/spotify/authorize', async (req, res) => {
+    try {
+      const origin = typeof req.query.origin === 'string' ? req.query.origin : '';
+      const returnPath = typeof req.query.returnPath === 'string' ? req.query.returnPath : '/';
+      const url = await spotify.startAuth({ origin, returnPath });
+      res.redirect(url);
+    } catch (error) {
+      spotifyErrorResponse(error, res);
+    }
+  });
+
+  app.get('/api/spotify/callback', async (req, res) => {
+    try {
+      const result = await spotify.handleCallback({
+        code: typeof req.query.code === 'string' ? req.query.code : '',
+        state: typeof req.query.state === 'string' ? req.query.state : '',
+        error: typeof req.query.error === 'string' ? req.query.error : '',
+        errorDescription: typeof req.query.error_description === 'string' ? req.query.error_description : ''
+      });
+      res.redirect(result.redirectUrl);
+    } catch (error) {
+      const origin = spotify.allowedOrigins[0];
+      res.redirect(`${origin}/?spotify=error&reason=${encodeURIComponent(error.code || 'auth_failed')}`);
+    }
+  });
+
+  app.post('/api/spotify/logout', (req, res) => {
+    const session = requireSpotifySession(req, res);
+    if (!session) return;
+    spotify.disconnect(session);
+    res.status(204).end();
+  });
+
+  app.get('/api/spotify/playlists', async (req, res) => {
+    const session = requireSpotifySession(req, res);
+    if (!session) return;
+    if (!spotifyLimiter.consume(clientAddress(req)).allowed) {
+      return res.status(429).json({ error: 'Too many Spotify requests. Wait a moment.', code: 'rate_limited' });
+    }
+    try {
+      res.json(await spotify.listPlaylists(session, { query: typeof req.query.q === 'string' ? req.query.q.slice(0, 120) : '' }));
+    } catch (error) {
+      spotifyErrorResponse(error, res);
+    }
+  });
+
+  app.post('/api/spotify/import', async (req, res) => {
+    const session = requireSpotifySession(req, res);
+    if (!session) return;
+    const ip = clientAddress(req);
+    const limit = importLimiter.consume(ip);
+    if (!limit.allowed) {
+      res.setHeader('Retry-After', Math.ceil(limit.retryAfterMs / 1000));
+      return res.status(429).json({ error: 'Too many imports. Wait a few minutes and try again.', code: 'rate_limited' });
+    }
+    const body = req.body || {};
+
+    if (body.async === true) {
+      const job = importJobs.create(ip);
+      res.status(202).json({ jobId: job.id, status: 'running' });
+      runSpotifyImport(session, body, progress => importJobs.update(job, progress))
+        .then(result => importJobs.complete(job, result))
+        .catch(error => {
+          const status = error instanceof SpotifyError ? error.status : error.status || 422;
+          importJobs.fail(job, {
+            error: error.message || 'The Spotify playlist could not be imported.',
+            code: error.code || 'import_failed',
+            ...(error.details || {}),
+            status
+          });
+        });
+      return;
+    }
+
+    try {
+      res.json(await runSpotifyImport(session, body));
+    } catch (error) {
+      spotifyErrorResponse(error, res);
+    }
   });
 
   function emitError(socket, error, fallback = 'Something went wrong. Try again.') {
@@ -442,5 +620,5 @@ export function createBlindtestServer({
     }
   }
 
-  return { app, httpServer, io, gameManager, registry, resolver, start, close };
+  return { app, httpServer, io, gameManager, registry, resolver, spotify, start, close };
 }

@@ -50,7 +50,7 @@ test('HTTP and socket journey: import, private room, invite, late join, reconnec
   const features = await (await fetch(`${url}/api/features`)).json();
   assert.equal(features.spotifyImport, false);
   assert.equal(features.customTrackLists, true);
-  assert.match(features.spotifyImportReason, /prohibits games/i);
+  assert.ok(features.spotifyConfigurationMissing.includes('SPOTIFY_CLIENT_ID'));
 
   const playlists = await (await fetch(`${url}/api/playlists`)).json();
   assert.equal(playlists.length, 3);

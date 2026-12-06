@@ -48,6 +48,21 @@ export function isAllowedMediaUrl(value) {
   }
 }
 
+export function isAllowedArtworkUrl(value) {
+  if (isAllowedMediaUrl(value)) return true;
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:') return false;
+    return url.hostname === 'scdn.co' ||
+      url.hostname.endsWith('.scdn.co') ||
+      url.hostname === 'spotifycdn.com' ||
+      url.hostname.endsWith('.spotifycdn.com');
+  } catch {
+    return false;
+  }
+}
+
 function clean(value, maxLength) {
   return sanitizeDisplayText(typeof value === 'string' ? value : '', maxLength);
 }
@@ -106,7 +121,7 @@ export class PlaylistRegistry {
     return this.imported.has(playlistId);
   }
 
-  createImported({ name, description = '', tracks, source = 'import', ownerKey = null }) {
+  createImported({ name, description = '', tracks, source = 'import', ownerKey = null, artworkUrl = null }) {
     if (!Array.isArray(tracks) || tracks.length === 0) {
       throw new Error('An imported playlist needs at least one playable track.');
     }
@@ -139,6 +154,7 @@ export class PlaylistRegistry {
       badge: 'CUSTOM',
       source,
       ownerKey,
+      artworkUrl: isAllowedArtworkUrl(artworkUrl) ? artworkUrl : null,
       createdAt: this.now(),
       expiresAt: this.now() + this.importedTtlMs,
       tracks: Object.freeze(normalizedTracks)
