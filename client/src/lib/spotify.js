@@ -10,7 +10,7 @@ const ERROR_KEY = 'blindtest_spotify_error';
 // place, but route users to the CSV path until the Spotify account is eligible.
 export const SPOTIFY_IMPORT_UI_ENABLED = false;
 export const EXPORTIFY_URL = 'https://exportify.app/';
-export const SPOTIFY_SUBSCRIPTION_MESSAGE = 'broke ass mf didnt pay for his spotify subscription';
+export const SPOTIFY_SUBSCRIPTION_MESSAGE = 'Broke ass owner.....';
 
 function sessionStore() {
   try { return window.sessionStorage; } catch { return null; }
