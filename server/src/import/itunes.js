@@ -57,7 +57,7 @@ async function fetchJson(url, { fetchImpl, timeoutMs, retryDelayMs, attempt = 1 
 
     if (response.status === 429) {
       if (attempt >= MAX_ATTEMPTS) {
-        throw new PlaylistImportError('The preview service is rate limiting imports. Try again shortly.', 'provider_rate_limited');
+        throw new PlaylistImportError('Apple’s preview service is rate limiting imports. Try again shortly.', 'provider_rate_limited');
       }
       const retryAfter = Number(response.headers?.get?.('retry-after') || 1);
       const delay = Math.min(MAX_RETRY_AFTER_MS, Math.max(0, retryAfter * 1000)) + retryDelayMs;
@@ -76,7 +76,7 @@ async function fetchJson(url, { fetchImpl, timeoutMs, retryDelayMs, attempt = 1 
     if (!response.ok) {
       if (response.status === 403) {
         throw new PlaylistImportError(
-          'The preview service refused this server (403). It may be rate-limiting imports; try again in a few minutes.',
+          'Apple’s preview service refused this server (403). It may be rate-limiting imports; try again in a few minutes.',
           'provider_forbidden',
           { status: response.status }
         );
