@@ -55,6 +55,7 @@ export async function preparePlaylistTracks(registry, playlistId, {
     available: available + resolution.playable.length,
     resolvedNow: resolution.playable.length,
     candidates: candidates.length,
-    checked: resolution.checked
+    checked: resolution.checked,
+    providerErrors: resolution.providerErrors
   };
 }

@@ -210,7 +210,11 @@ test('buildImportedPlaylist reports discovered, playable, unavailable and duplic
     failed: 0,
     failedReasons: {},
     duplicatesRemoved: 1,
-    invalid: 0
+    invalid: 0,
+    partial: false,
+    aborted: false,
+    byProvider: {},
+    providerErrors: []
   });
   assert.equal(result.unavailable[0].title, 'Song 3');
 });

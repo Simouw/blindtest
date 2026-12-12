@@ -25,7 +25,7 @@ rooms and playlist snapshots. The main additions are:
 | Identity | Opaque player ids with per-seat resume tokens; remembered nickname/avatar; duplicate names auto-suffixed |
 | Rooms | Private rooms are unlisted by default, have unpredictable ids, a short code, a host and their own timers/scores |
 | Invitations | `/room/<id>` links work on direct navigation and refresh; the room page shows status before asking for a nickname |
-| Custom playlists | Generic track-list/CSV import with preview validation, deduplication and an import summary |
+| Custom playlists | Generic track-list/CSV import validated against Apple and Deezer previews, with deduplication, partial-import recovery and an import summary |
 | Reliability | Seats survive temporary disconnects, hosts transfer after a grace period, inactive rooms expire, timers are cleaned up |
 | Security | Server-authoritative actions, resume-token identity, bounded payloads, allow-listed audio hosts, rate limits |
 
@@ -471,10 +471,18 @@ blindtest/
 
 Built-in metadata and artwork are curated by hand. Imported metadata is supplied
 by the host (CSV/track list) or read through the user-authorized Spotify API, then
-matched to Apple's public 30-second preview API. No audio files are stored in
-this repository, and no third-party audio is scraped or downloaded. Preview URLs
-are external and may expire or differ by storefront (`ITUNES_COUNTRY`). Resolved
-playable tracks are snapshotted per room.
+matched to a licensed 30-second preview. Two preview providers are used — Apple's
+iTunes Search API and Deezer's Search API — and the importer splits lookups
+between them, falls back to the other provider on a miss, and pauses a provider
+that starts refusing requests instead of failing the whole import. A run that is
+cut short keeps everything it already resolved; the snapshot is created with
+`summary.partial` and the remaining tracks can be resolved later.
+
+No audio files are stored in this repository, and no third-party audio is
+scraped or downloaded. Preview URLs are external and may expire or differ by
+storefront (`ITUNES_COUNTRY`). Resolved previews are cached in memory and, when
+`PREVIEW_CACHE_PATH` is set, in a JSON snapshot so a restart does not re-resolve
+them. Playable tracks are snapshotted per room.
 
 ## Known limitations
 
@@ -486,9 +494,12 @@ playable tracks are snapshotted per room.
   eligibility with Spotify before production use.
 - Apple previews are 30-second AAC clips, not full tracks. Some tracks have no
   preview, may be region-restricted, or may change availability over time.
-- Imported playlists are validated against Apple's catalog, so a track that is
-  available on another service but not in the selected iTunes storefront will be
-  reported as unavailable.
+- Imported playlists are validated against Apple's and Deezer's catalogs. A track
+  available on another service may still be missing from both, and either
+  provider can rate-limit a shared IP; the importer then keeps what resolved and
+  reports a partial result.
+- Deezer's public search endpoint has no published quota. Confirm its terms for
+  commercial use before relying on it in production.
 - Room state is in memory; restarts and multi-instance deployments are not
   supported without a shared store.
 - The client tests cover routing and identity helpers; the multiplayer path is

@@ -5,7 +5,8 @@ import cors from 'cors';
 import { GameManager, GameError } from './gameEngine.js';
 import { PlaylistRegistry } from './playlistRegistry.js';
 import { PLAYLISTS } from './data/playlists.js';
-import { createPreviewResolver } from './import/itunes.js';
+import { createPreviewRouter, createAppleProvider, createDeezerProvider } from './import/itunes.js';
+import { createPreviewCache } from './import/previewCache.js';
 import { buildImportedPlaylist } from './import/service.js';
 import { ImportJobStore } from './import/jobs.js';
 import { PlaylistImportError, MAX_IMPORT_ENTRIES, MAX_IMPORT_TRACKS, MIN_PLAYABLE_TRACKS } from './import/parsePlaylist.js';
@@ -17,6 +18,20 @@ import { SPOTIFY_SCOPES, SpotifyError, SpotifyService } from './spotify.js';
 function envInt(name, fallback) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function envList(name, fallback) {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const values = raw.split(',').map(part => part.trim().toLowerCase()).filter(Boolean);
+  return values.length > 0 ? values : fallback;
+}
+
+function providerWeights(providerIds) {
+  const raw = process.env.PREVIEW_PROVIDER_WEIGHTS;
+  if (!raw) return Object.fromEntries(providerIds.map(id => [id, 1]));
+  const parts = raw.split(',').map(value => Math.max(0, Number(value) || 0));
+  return Object.fromEntries(providerIds.map((id, index) => [id, parts[index] ?? 1]));
 }
 
 function requestedOrigin() {
@@ -37,18 +52,39 @@ function publicTrackSummary(track) {
 
 function importErrorResponse(error) {
   if (error instanceof PlaylistImportError) {
+    const details = error.details || {};
     if (error.code === 'provider_rate_limited') {
-      return { status: 429, body: { error: error.message, code: error.code } };
+      return {
+        status: 429,
+        body: {
+          error: error.message,
+          code: error.code,
+          ...(Number.isFinite(details.retryAfterMs) ? { retryAfterMs: details.retryAfterMs } : {}),
+          ...(details.summary ? { summary: details.summary } : {})
+        }
+      };
     }
-    if (['provider_unavailable', 'provider_unreachable', 'provider_invalid_response'].includes(error.code)) {
-      return { status: 502, body: { error: error.message, code: error.code } };
+    if (error.code === 'provider_forbidden') {
+      return {
+        status: 503,
+        body: {
+          error: error.message,
+          code: error.code,
+          retryAfterMs: Number.isFinite(details.retryAfterMs) ? details.retryAfterMs : 120_000,
+          ...(details.summary ? { summary: details.summary } : {}),
+          ...(details.providers ? { providers: details.providers } : {})
+        }
+      };
+    }
+    if (['provider_unavailable', 'provider_unreachable', 'provider_invalid_response', 'provider_timeout', 'provider_refused'].includes(error.code)) {
+      return { status: 502, body: { error: error.message, code: error.code, ...(details.summary ? { summary: details.summary } : {}) } };
     }
     return {
       status: ['empty_import', 'too_many_tracks', 'insufficient_tracks', 'invalid_tracks'].includes(error.code) ? 400 : 422,
       body: {
         error: error.message,
         code: error.code,
-        ...error.details
+        ...details
       }
     };
   }
@@ -70,6 +106,7 @@ export function createBlindtestServer({
   spotifyService,
   country = process.env.ITUNES_COUNTRY || 'US',
   importBatchSize = envInt('IMPORT_BATCH_SIZE', 3),
+  previewRandom = Math.random,
   logger = console
 } = {}) {
   const app = express();
@@ -100,11 +137,51 @@ export function createBlindtestServer({
 
   const registry = playlistRegistry || new PlaylistRegistry();
   const gameManager = new GameManager(io, { ...gameManagerOptions, playlistRegistry: registry });
-  const resolver = previewResolver || createPreviewResolver({
-    fetchImpl,
-    country,
-    localLookup: (artist, title) => registry.findBuiltInPreview(artist, title)
+
+  const providerIds = envList('PREVIEW_PROVIDERS', ['apple', 'deezer']);
+  const previewCacheLimit = Math.max(100, envInt('PREVIEW_CACHE_LIMIT', 5000));
+  const sharedPreviewCache = createPreviewCache({
+    path: process.env.PREVIEW_CACHE_PATH || null,
+    limit: previewCacheLimit,
+    positiveTtlMs: Math.max(60_000, envInt('PREVIEW_CACHE_TTL_MS', 7 * 24 * 60 * 60 * 1000)),
+    logger
   });
+
+  function buildPreviewProviders() {
+    const providers = [];
+    if (providerIds.includes('apple')) {
+      providers.push(createAppleProvider({ fetchImpl, country }));
+    }
+    if (providerIds.includes('deezer')) {
+      providers.push(createDeezerProvider({
+        fetchImpl,
+        appId: process.env.DEEZER_APP_ID || ''
+      }));
+    }
+    return providers;
+  }
+
+  // An injected resolver keeps the tests (and any embedding host) fully in
+  // control; the router is only built for the real server.
+  const router = previewResolver ? null : (() => {
+    const providers = buildPreviewProviders();
+    if (providers.length === 0) providers.push(createAppleProvider({ fetchImpl, country }));
+    return createPreviewRouter({
+      providers,
+      weights: providerWeights(providerIds),
+      country,
+      localLookup: (artist, title) => registry.findBuiltInPreview(artist, title),
+      fallbackOnMiss: process.env.PREVIEW_FALLBACK_ON_MISS !== 'false',
+      cooldownMs: envInt('PROVIDER_COOLDOWN_MS', 60_000),
+      maxCooldownMs: envInt('PROVIDER_MAX_COOLDOWN_MS', 600_000),
+      maxInFlight: Math.max(1, envInt('PREVIEW_GLOBAL_CONCURRENCY', 6)),
+      cache: sharedPreviewCache,
+      random: previewRandom,
+      logger: logger
+    });
+  })();
+  const resolver = previewResolver || (track => router.resolve(track));
+  const providerStatus = () => (router ? router.status() : []);
   const spotify = spotifyService || new SpotifyService({ fetchImpl });
   const maxImportTracks = Math.max(MIN_PLAYABLE_TRACKS, Math.min(200, envInt('MAX_IMPORT_TRACKS', MAX_IMPORT_TRACKS)));
   const maxImportChecks = Math.max(maxImportTracks, Math.min(1000, envInt('MAX_IMPORT_CHECKS', 180)));
@@ -168,7 +245,12 @@ export function createBlindtestServer({
   sweeper?.unref?.();
 
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', time: new Date().toISOString(), rooms: gameManager.rooms.size });
+    res.json({
+      status: 'ok',
+      time: new Date().toISOString(),
+      rooms: gameManager.rooms.size,
+      previewProviders: providerStatus()
+    });
   });
 
   app.get('/api/features', (req, res) => {
@@ -184,6 +266,7 @@ export function createBlindtestServer({
       maxImportChecks,
       maxImportEntries,
       audioPreviewSeconds: AUDIO_PREVIEW_SECONDS,
+      previewProviders: providerStatus(),
       roomSettings: {
         defaults: DEFAULT_ROOM_SETTINGS,
         limits: SETTINGS_LIMITS

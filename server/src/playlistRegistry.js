@@ -22,11 +22,12 @@ const TRACK_FIELDS = {
 };
 
 /**
- * Audio and artwork must come from the allow-listed Apple preview CDNs. This
- * prevents an imported track list from turning the shared audio player into an
- * SSRF/beacon vector.
+ * Audio and artwork must come from an allow-listed preview CDN. This prevents
+ * an imported track list from turning the shared audio player into an
+ * SSRF/beacon vector. Each provider keeps its own list so one provider's
+ * response can never smuggle in another provider's host.
  */
-const ALLOWED_MEDIA_HOSTS = [
+export const APPLE_MEDIA_HOSTS = [
   'itunes.apple.com',
   'audio-ssl.itunes.apple.com',
   'mzstatic.com',
@@ -37,15 +38,23 @@ const ALLOWED_MEDIA_HOSTS = [
   'is5-ssl.mzstatic.com'
 ];
 
-export function isAllowedMediaUrl(value) {
+export const DEEZER_MEDIA_HOSTS = ['dzcdn.net'];
+
+const ALLOWED_MEDIA_HOSTS = [...APPLE_MEDIA_HOSTS, ...DEEZER_MEDIA_HOSTS];
+
+export function isAllowedHost(value, hosts = ALLOWED_MEDIA_HOSTS) {
   if (typeof value !== 'string' || !value) return false;
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:') return false;
-    return ALLOWED_MEDIA_HOSTS.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
+    return hosts.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`));
   } catch {
     return false;
   }
+}
+
+export function isAllowedMediaUrl(value, hosts) {
+  return isAllowedHost(value, hosts);
 }
 
 export function isAllowedArtworkUrl(value) {

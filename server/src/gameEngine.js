@@ -766,10 +766,13 @@ export class GameManager {
         }
       });
       if (result.available < room.settings.rounds) {
+        const providerDown = (result.providerErrors?.length || 0) > 0;
         throw new GameError(
-          `Only ${result.available} playable previews are available for ${room.settings.rounds} rounds. Lower the round count or try again later.`,
-          'insufficient_playable_tracks',
-          { available: result.available, minimum: room.settings.rounds }
+          providerDown
+            ? `The preview providers are unavailable right now. Only ${result.available} of ${room.settings.rounds} tracks are ready — try again in a few minutes.`
+            : `Only ${result.available} playable previews are available for ${room.settings.rounds} rounds. Lower the round count or try again later.`,
+          providerDown ? 'preview_provider_unavailable' : 'insufficient_playable_tracks',
+          { available: result.available, minimum: room.settings.rounds, providers: result.providerErrors }
         );
       }
     } catch (error) {

@@ -91,14 +91,36 @@ export async function buildImportedPlaylist({
     failed: resolution.failed.length,
     failedReasons: resolution.failedReasons,
     duplicatesRemoved: parsed.summary.duplicatesRemoved,
-    invalid: parsed.summary.invalid
+    invalid: parsed.summary.invalid,
+    partial: resolution.aborted,
+    aborted: resolution.aborted,
+    byProvider: resolution.byProvider,
+    providerErrors: resolution.providerErrors
   };
 
   if (snapshotTracks.length < MIN_PLAYABLE_TRACKS) {
+    // If the run was cut short by providers being unavailable (rather than by
+    // the tracks genuinely having no preview), surface that. Telling someone
+    // "your playlist is bad" when the provider rate-limited us sends them to
+    // the wrong fix.
+    const providerError = resolution.providerErrors?.[0];
+    if (providerError && snapshotTracks.length === 0) {
+      throw new PlaylistImportError(
+        'The preview providers are unavailable right now. Try again in a few minutes.',
+        providerError.code,
+        { summary, minimum: MIN_PLAYABLE_TRACKS, providers: resolution.providerErrors, retryable: true }
+      );
+    }
     throw new PlaylistImportError(
       `Only ${snapshotTracks.length} of ${parsed.tracks.length} tracks have a playable 30-second preview. A game needs at least ${MIN_PLAYABLE_TRACKS}.`,
       'insufficient_playable_tracks',
-      { summary, minimum: MIN_PLAYABLE_TRACKS }
+      {
+        summary,
+        minimum: MIN_PLAYABLE_TRACKS,
+        partial: resolution.aborted,
+        providers: resolution.providerErrors,
+        retryable: resolution.aborted
+      }
     );
   }
 

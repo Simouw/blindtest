@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test test/uxFlow.test.js test/testPlaylistImport.test.js test/testRooms.test.js test/testRoomSettings.test.js test/testServerHttp.test.js test/testSpotify.test.js test/testSpotifyWorkflow.test.js test/testRateLimiter.test.js test/testAnswerAliases.test.js && node test/testFuzzy.js && node test/testNonRepeating.js && node test/testTwoGameExclusionAndStreak.js && node test/testServerGame.js && node test/testChat.js",
+    "test": "node --test test/uxFlow.test.js test/testPlaylistImport.test.js test/testPreviewProviders.test.js test/testRooms.test.js test/testRoomSettings.test.js test/testServerHttp.test.js test/testSpotify.test.js test/testSpotifyWorkflow.test.js test/testRateLimiter.test.js test/testAnswerAliases.test.js && node test/testFuzzy.js && node test/testNonRepeating.js && node test/testTwoGameExclusionAndStreak.js && node test/testServerGame.js && node test/testChat.js",
     "check:urls": "node scripts/checkTrackUrls.js",
     "fix:tracks": "node scripts/fixWithUSCountry.js"
   },
