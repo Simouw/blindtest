@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Link, Loader2, Music2, Play, SkipForward, Trophy, Volume2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Link, Loader2, MoreVertical, Music2, Play, SkipForward, Trophy, Users, Volume2 } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import AudioPlayer from './AudioPlayer';
 import VolumeControl from './VolumeControl';
@@ -8,8 +8,10 @@ import Leaderboard from './Leaderboard';
 import RoomChat from './RoomChat';
 import BrandMark from './BrandMark';
 import { SoundToggle } from './ui/sound';
+import { GameRoomMenu, GameRoomSheet } from './MobileGameSheets';
 import { roomInviteUrl } from '../lib/roomLink';
 import { DEFAULT_PRIVATE_SETTINGS, savePrivateSettings } from '../lib/roomSettings';
+import { MOBILE_GAME_QUERY, useMediaQuery } from '../lib/useMediaQuery';
 import RoomSettingsDialog, { RoomSettingsSummary } from './RoomSettingsFields';
 
 function RoundProgress({ current, total, status }) {
@@ -34,11 +36,20 @@ export default function GameRoom() {
   const [inviteStatus, setInviteStatus] = useState('');
   const [showInvite, setShowInvite] = useState(false);
   const [soundChecked, setSoundChecked] = useState(false);
+  const [showRoomSheet, setShowRoomSheet] = useState(false);
+  const [roomSheetTab, setRoomSheetTab] = useState('scores');
+  const [showRoomMenu, setShowRoomMenu] = useState(false);
   const audio = useRef(null);
   const settingsDialog = useRef(null);
+  const isMobileShell = useMediaQuery(MOBILE_GAME_QUERY);
 
   useEffect(() => { localStorage.setItem('blindtest_volume', volume); }, [volume]);
   useEffect(() => { localStorage.setItem('blindtest_muted', isMuted); }, [isMuted]);
+  useEffect(() => {
+    // Entering a room from a scrolled lobby/invite page must not leave the
+    // player halfway down the stage on mobile.
+    window.scrollTo(0, 0);
+  }, []);
 
   const isHost = currentRoom.isHost;
   const host = leaderboard.find(player => player.isHost) || leaderboard.find(player => player.id === currentRoom.hostPlayerId);
@@ -68,6 +79,10 @@ export default function GameRoom() {
     catch { setShowInvite(true); setInviteStatus('Copy below'); }
   };
   const begin = () => { audio.current?.checkSound(true); startGame(); };
+  const openRoomSettings = () => {
+    setShowRoomMenu(false);
+    window.setTimeout(() => settingsDialog.current?.open(), 180);
+  };
   const playbackLabel = isMuted || volume === 0 ? 'Sound is muted' : audioStatus === 'playing' ? 'Clip playing' : audioStatus === 'blocked' ? 'Enable sound below' : audioStatus === 'error' ? 'Audio unavailable' : audioStatus === 'ended' ? 'Clip finished' : 'Loading clip';
   const cueUnlocked = Boolean(hintsEnabled && roundCue && remainingTime <= helpTimerSeconds);
   const warningAt = hintsEnabled ? remainingTime === helpTimerSeconds : false;
@@ -78,10 +93,28 @@ export default function GameRoom() {
         <button className="icon-button" data-slot="button" data-variant="ghost" onClick={leaveRoom} aria-label="Leave room"><ArrowLeft size={20} /></button>
         <div><span className="eyebrow">LIVE ROOM{currentRoom.code ? ` · ${currentRoom.code}` : ''}</span><h1>{currentRoom.name}</h1></div>
       </div>
-      <div className="game-header-actions">
+      <div className="game-header-actions game-header-desktop">
         <button className="button secondary invite-button" data-sound="copy" data-success={inviteStatus === 'Copied' || undefined} onClick={copyInvite}>{inviteStatus === 'Copied' ? <Check size={16} /> : <Link size={16} />}<span>{inviteStatus || 'Invite'}</span></button>
         <SoundToggle className="ui-sound-toggle" title="Toggle interface sounds" />
         <VolumeControl {...{ volume, isMuted }} onVolumeChange={value => { setVolume(value); if (value > 0) setIsMuted(false); }} onToggleMute={() => { if (volume === 0) { setVolume(0.8); setIsMuted(false); } else setIsMuted(value => !value); }} />
+      </div>
+      <div className="game-header-actions game-header-mobile">
+        <button
+          type="button"
+          className={'icon-button mobile-room-trigger' + (showRoomSheet ? ' active' : '')}
+          aria-label={`Open scoreboard and chat. ${leaderboard.length} ${leaderboard.length === 1 ? 'player' : 'players'} in the room.`}
+          aria-expanded={showRoomSheet}
+          aria-haspopup="dialog"
+          onClick={() => { setRoomSheetTab('scores'); setShowRoomSheet(true); }}
+        ><Users size={19} /><span className="mobile-room-count" aria-hidden="true">{leaderboard.length}</span></button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="Open room menu"
+          aria-expanded={showRoomMenu}
+          aria-haspopup="dialog"
+          onClick={() => setShowRoomMenu(true)}
+        ><MoreVertical size={20} /></button>
       </div>
     </header>
 
@@ -95,6 +128,8 @@ export default function GameRoom() {
             <div className="stage-meta"><span>{preparing ? 'Preparing songs' : waiting ? 'Ready to play' : ended ? 'Session complete' : `Round ${roundNumber} of ${totalRounds}`}</span><strong>{(me?.score || 0).toLocaleString()} <small>pts</small></strong></div>
             <RoundProgress current={roundNumber} total={totalRounds} status={gameStatus} />
           </div>
+
+          <AudioPlayer ref={audio} round={roundData} active={playing || revealing} volume={volume} isMuted={isMuted} onStatus={setAudioStatus} />
 
           <div className="stage-content">
             {waiting && <div className="waiting-content">
@@ -164,9 +199,12 @@ export default function GameRoom() {
             </div>}
           </div>
 
-          <AudioPlayer ref={audio} round={roundData} active={playing || revealing} volume={volume} isMuted={isMuted} onStatus={setAudioStatus} />
-
           {playing && <div className="answer-area">
+            {cueUnlocked && <div className="mobile-cue" role="status" aria-label="Last chance clue">
+              <span><small>Artist</small><strong>{roundCue.artistInitial}</strong></span>
+              <span><small>Title</small><strong>{roundCue.titleWords} {roundCue.titleWords === 1 ? 'word' : 'words'}</strong></span>
+              {roundCue.year && <span><small>Year</small><strong>{roundCue.year}</strong></span>}
+            </div>}
             <GuessInput onSubmitGuess={submitGuess} disabled={!connected} foundArtist={myPlayerState.foundArtist} foundTitle={myPlayerState.foundTitle} passed={myPlayerState.passed} lastFeedback={lastFeedback} roundActive={playing} roundKey={roundData?.startedAt} />
             <div className="round-actions">{!allFound && !myPlayerState.passed && <button className="text-button" data-slot="button" data-variant="ghost" onClick={passRound}><SkipForward size={15} />I don’t know</button>}</div>
           </div>}
@@ -187,5 +225,33 @@ export default function GameRoom() {
     </main>
 
     {!currentRoom.isDefault && <RoomSettingsDialog ref={settingsDialog} room={currentRoom} onSave={saveRoomSettings} pending={pendingAction === 'update_room_settings'} />}
+
+    {isMobileShell && <>
+      <GameRoomSheet
+        open={showRoomSheet}
+        onClose={() => setShowRoomSheet(false)}
+        tab={roomSheetTab}
+        onTabChange={setRoomSheetTab}
+        players={leaderboard}
+        currentUserId={myPlayerId}
+        playing={playing}
+        messages={chatMessages}
+        onSendMessage={sendChatMessage}
+        disabled={!connected}
+      />
+      <GameRoomMenu
+        open={showRoomMenu}
+        onClose={() => setShowRoomMenu(false)}
+        onInvite={copyInvite}
+        inviteStatus={inviteStatus}
+        volume={volume}
+        isMuted={isMuted}
+        onVolumeChange={value => { setVolume(value); if (value > 0) setIsMuted(false); }}
+        onToggleMute={() => { if (volume === 0) { setVolume(0.8); setIsMuted(false); } else setIsMuted(value => !value); }}
+        settingsEditable={settingsEditable}
+        onOpenSettings={openRoomSettings}
+        onLeave={leaveRoom}
+      />
+    </>}
   </div>;
 }

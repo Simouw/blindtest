@@ -10,7 +10,7 @@ import {
   settingsChips,
   validateClientSettings
 } from '../lib/roomSettings';
-import { lockDialogScroll, unlockDialogScroll } from '../lib/dialog';
+import { lockDialogScroll, releaseDialogScroll, unlockDialogScroll } from '../lib/dialog';
 
 export function RoomSettingsFields({
   settings,
@@ -106,12 +106,14 @@ export default forwardRef(function RoomSettingsDialog({ room, onSave, pending = 
       setError('');
       lockDialogScroll();
       dialog.current?.showModal();
-      requestAnimationFrame(() => dialog.current?.querySelector('select')?.focus());
+      if (window.matchMedia('(min-width: 901px) and (pointer: fine)').matches) {
+        requestAnimationFrame(() => dialog.current?.querySelector('select')?.focus());
+      }
     },
     close() { dialog.current?.close(); }
   }));
 
-  React.useEffect(() => () => unlockDialogScroll(), []);
+  React.useEffect(() => () => releaseDialogScroll(), []);
 
   const save = event => {
     event.preventDefault();

@@ -34,6 +34,8 @@ export default function Lobby({ nickname, setNickname, avatar, setAvatar }) {
   const canPlay = connected && !pending && !nameError;
   const codeError = codeTouched && !isValidRoomCode(code) ? 'Enter the 6-character room code.' : '';
 
+  useEffect(() => { if (!window.location.hash) window.scrollTo(0, 0); }, []);
+
   useEffect(() => {
     if (!connected) return;
     if (takeSpotifyImportOpen()) {

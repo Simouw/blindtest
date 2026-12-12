@@ -12,7 +12,7 @@ export default function RoomChat({ messages = [], onSendMessage, disabled }) {
       {messages.map(msg => <p key={msg.id} className={msg.type === 'system' ? 'system-message' : ''}>{msg.type !== 'system' && <strong>{msg.nickname} </strong>}{msg.text}</p>)}
     </div>
     <form onSubmit={e => { e.preventDefault(); if (text.trim() && !disabled) { onSendMessage(text.trim()); setText(''); } }}>
-      <input aria-label="Room message" placeholder="Message the room…" value={text} onChange={e => setText(e.target.value)} maxLength={120} disabled={disabled} />
+      <input aria-label="Room message" placeholder="Message the room…" value={text} onChange={e => setText(e.target.value)} maxLength={120} disabled={disabled} enterKeyHint="send" />
       <button className="icon-button" data-slot="button" aria-label="Send message" disabled={!text.trim() || disabled}><ArrowUp size={18} /></button>
     </form>
   </section>;

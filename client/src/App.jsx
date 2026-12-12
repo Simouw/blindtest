@@ -23,6 +23,33 @@ function MainApp() {
     if (legacyRoomId && !getRoomIdFromPath()) window.history.replaceState({}, '', roomPath(legacyRoomId));
   }, [legacyRoomId]);
   useEffect(() => {
+    // Expose the virtual keyboard / browser chrome inset to CSS. On Android the
+    // viewport is resized (inset stays 0); on iOS the layout viewport does not
+    // shrink, so fixed controls need to be lifted above the keyboard.
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const inset = Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop));
+        document.documentElement.style.setProperty('--kb-offset', `${inset}px`);
+        document.documentElement.style.setProperty('--vvh', `${Math.round(viewport.height)}px`);
+        document.documentElement.classList.toggle('keyboard-open', inset > 120);
+      });
+    };
+    update();
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener('resize', update);
+      viewport.removeEventListener('scroll', update);
+      window.removeEventListener('orientationchange', update);
+    };
+  }, []);
+  useEffect(() => {
     if (currentRoom) setLegacyRoomId(null);
   }, [currentRoom]);
 

@@ -14,7 +14,7 @@ import {
 } from '../lib/roomSettings';
 import { RoomSettingsFields } from './RoomSettingsFields';
 import SpotifyImportPanel from './SpotifyImportPanel';
-import { lockDialogScroll, unlockDialogScroll } from '../lib/dialog';
+import { lockDialogScroll, releaseDialogScroll, skipNextScrollRestore, unlockDialogScroll } from '../lib/dialog';
 import { clearSpotifyDraft, loadSpotifyDraft, saveSpotifyDraft, startSpotifyAuth, EXPORTIFY_URL, SPOTIFY_IMPORT_UI_ENABLED } from '../lib/spotify';
 
 export const BUILT_IN_OPTIONS = [
@@ -48,9 +48,15 @@ function Summary({ summary }) {
   ];
   if (summary.checked !== undefined) items.push(['Checked', summary.checked]);
   if (summary.notChecked > 0) items.push(['Not checked', summary.notChecked]);
-  return <div className="import-summary" aria-label="Import summary">
-    {items.map(([label, value]) => <div key={label} className={label === 'Ready now' ? 'summary-playable' : ''}><strong>{value ?? 0}</strong><span>{label}</span></div>)}
-  </div>;
+  const partialNote = summary.partial
+    ? 'One preview provider was unavailable, so the rest of the list was left unchecked. Import it again later to add the remaining tracks.'
+    : null;
+  return <>
+    <div className="import-summary" aria-label="Import summary">
+      {items.map(([label, value]) => <div key={label} className={label === 'Ready now' ? 'summary-playable' : ''}><strong>{value ?? 0}</strong><span>{label}</span></div>)}
+    </div>
+    {partialNote ? <p className="import-help">{partialNote}</p> : null}
+  </>;
 }
 
 export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = [] }, ref) {
@@ -90,12 +96,14 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
       }
       lockDialogScroll();
       dialog.current?.showModal();
-      requestAnimationFrame(() => { roomInput.current?.focus(); roomInput.current?.select(); });
+      if (window.matchMedia('(min-width: 901px) and (pointer: fine)').matches) {
+        requestAnimationFrame(() => { roomInput.current?.focus(); roomInput.current?.select(); });
+      }
     },
     close() { dialog.current?.close(); }
   }));
 
-  useEffect(() => () => unlockDialogScroll(), []);
+  useEffect(() => () => releaseDialogScroll(), []);
 
   const resetImport = () => {
     setImported(null); setImportedSource(''); setImportError(''); setImportErrorDetails(null); setFilter('');
@@ -170,6 +178,7 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
     if (!playlistId || nicknameError(nickname) || !roomName.trim() || pending) return;
     savePrivateSettings(effectiveSettings);
     createRoom(roomName.trim(), playlistId, nickname.trim(), avatar, effectiveSettings);
+    skipNextScrollRestore();
     dialog.current?.close();
   };
 
@@ -322,7 +331,9 @@ export default forwardRef(function CreateRoomDialog({ nickname, avatar, rooms = 
 
       {!nameIsValid && <p className="field-error">{nicknameError(nickname)}</p>}
       {touched && ['import', 'spotify'].includes(selected) && !activeImported && <p className="field-error">{selected === 'spotify' ? 'Import a Spotify playlist before creating the room.' : 'Validate a track list before creating the room.'}</p>}
-      <button className="button primary full-width dialog-submit" disabled={!nameIsValid || !roomName.trim() || !playlistReady || pending}>{pending ? <><Loader2 className="spin" size={16} />Creating…</> : <>Create and enter <ArrowRight size={16} /></>}</button>
+      <div className="dialog-submit-bar">
+        <button className="button primary full-width dialog-submit" disabled={!nameIsValid || !roomName.trim() || !playlistReady || pending}>{pending ? <><Loader2 className="spin" size={16} />Creating…</> : <>Create and enter <ArrowRight size={16} /></>}</button>
+      </div>
     </form>
   </dialog>;
 });

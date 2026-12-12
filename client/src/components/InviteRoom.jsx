@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Clock3, Crown, Loader2, Lock, Users, X } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
 import { AVATAR_OPTIONS } from './AvatarIcon';
@@ -31,10 +31,24 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
   const [loadError, setLoadError] = useState(null);
   const [showAvatars, setShowAvatars] = useState(false);
   const [touched, setTouched] = useState(false);
+  const [showJoinBar, setShowJoinBar] = useState(false);
+  const joinCard = useRef(null);
   const selectedAvatar = AVATAR_OPTIONS.find(item => item.id === avatar) || AVATAR_OPTIONS[0];
   const SelectedAvatarIcon = selectedAvatar.icon;
   const nameError = nicknameError(nickname);
   const canJoin = connected && !pending && !nameError && info?.canJoin;
+
+  const focusNickname = () => {
+    const field = document.getElementById('invite-nickname');
+    field?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    field?.focus({ preventScroll: true });
+  };
+
+  const joinFromBar = () => {
+    if (nameError || !nickname.trim()) { focusNickname(); return; }
+    if (!canJoin || pending) return;
+    joinRoom(info.id, nickname.trim(), avatar);
+  };
 
   useEffect(() => {
     let active = true;
@@ -55,6 +69,19 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
     // fetchRoomInfo is stable for the life of the socket provider.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId]);
+
+  useEffect(() => {
+    const node = joinCard.current;
+    if (!node) return;
+    if (typeof IntersectionObserver === 'undefined') { setShowJoinBar(true); return; }
+    // The sticky join shortcut is only useful while the real form is offscreen.
+    const observer = new IntersectionObserver(([entry]) => setShowJoinBar(!entry.isIntersecting && entry.boundingClientRect.top > 0), {
+      rootMargin: '0px 0px -90px 0px',
+      threshold: 0
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [info?.id, loading]);
 
   const submit = event => {
     event.preventDefault();
@@ -122,7 +149,7 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
           </div>
         </section>
 
-        <section className="invite-join-card" aria-labelledby="join-heading">
+        <section className="invite-join-card" ref={joinCard} aria-labelledby="join-heading">
           <div className="section-heading"><div><span className="eyebrow">ONE STEP</span><h2 id="join-heading">Join the room</h2></div><span className="connection-state online"><i />Online</span></div>
           <form onSubmit={submit} noValidate>
             <div className="identity">
@@ -137,7 +164,7 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
                   maxLength={20}
                   placeholder="e.g. Alex"
                   autoComplete="nickname"
-                  autoFocus
+                  autoFocus={typeof window !== 'undefined' && window.matchMedia('(pointer: fine) and (min-width: 861px)').matches}
                   aria-invalid={touched && !!nameError}
                   aria-describedby={touched && nameError ? 'invite-name-help' : undefined}
                 />
@@ -163,5 +190,12 @@ export default function InviteRoom({ roomId, nickname, setNickname, avatar, setA
 
       <footer className="site-footer invite-footer"><span>Made for the “wait, I know this” moment.</span><BrandMark /></footer>
     </main>
+
+    {!loading && !loadError && info?.status !== 'EXPIRED' && info?.canJoin && showJoinBar && <div className="invite-mobile-cta">
+      <div className="invite-mobile-cta-copy"><span className="eyebrow">JOINING AS</span><strong>{nickname.trim() || 'Pick a nickname'}</strong></div>
+      <button type="button" className="button primary" disabled={pending} onClick={joinFromBar}>
+        {pending ? <><Loader2 className="spin" size={16} />Joining…</> : <>Join room <ArrowRight size={16} /></>}
+      </button>
+    </div>}
   </div>;
 }

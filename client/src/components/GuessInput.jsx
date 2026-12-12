@@ -8,7 +8,10 @@ export default function GuessInput({ onSubmitGuess, disabled, foundArtist, found
   const complete = foundArtist && foundTitle;
   useEffect(() => {
     setGuess('');
-    if (roundActive && document.activeElement?.getAttribute('aria-label') !== 'Room message') input.current?.focus({ preventScroll: true });
+    // Never pull up the soft keyboard automatically on touch devices: it hides
+    // the artwork and timer. Desktop users still get instant typing.
+    const canAutoFocus = typeof window !== 'undefined' && window.matchMedia('(min-width: 901px) and (pointer: fine)').matches;
+    if (roundActive && canAutoFocus && document.activeElement?.getAttribute('aria-label') !== 'Room message') input.current?.focus({ preventScroll: true });
   }, [roundKey, roundActive]);
   useEffect(() => {
     if (!lastFeedback || !deck.current) return;
@@ -40,7 +43,7 @@ export default function GuessInput({ onSubmitGuess, disabled, foundArtist, found
       <div className={'guess-field ' + (complete ? 'complete' : '')}>
         <input ref={input} id="guess" value={guess} onChange={e => setGuess(e.target.value)} readOnly={locked} aria-disabled={locked}
           data-slot="guess-input"
-          autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} maxLength={200}
+          autoComplete="off" autoCorrect="off" autoCapitalize="none" spellCheck={false} maxLength={200} enterKeyHint="send"
           placeholder={complete ? 'Both found. Nicely done.' : passed ? 'Passed. Listen for the next one.' : !roundActive ? 'Your next song is coming…' : foundArtist ? 'Now, what’s the title?' : foundTitle ? 'Who’s the artist?' : 'Type the artist or song title…'} />
         <button aria-label="Submit guess" data-slot="button" type="submit" disabled={locked || !guess.trim()}><ArrowRight size={20} /></button>
       </div>
